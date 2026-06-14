@@ -17,9 +17,25 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Entries can be edited in place and any entry kind can be deleted; cities can be removed locally too.
 - Each board has a keyword search box and tag filter for finding entries as a city grows.
 - Stored local data is migrated/normalized on load instead of being wiped when the state shape changes.
-- Optional Supabase login, city sync, and invite-code join flow.
+- Optional Supabase login, invite-code join flow, and two-way city sync that pulls remote entries, merges by last-write-wins, and propagates member deletions.
+- A top-level error boundary keeps a render crash recoverable instead of showing a blank/red screen.
 - EAS Update support with an in-app update prompt for compatible OTA changes.
 - Mobile-first UI that runs in Expo Go while the product shape is still changing.
+
+## Project Layout
+
+`App.tsx` holds the screen state and composition. Supporting code is split into focused modules:
+
+```text
+src/constants.ts        # tabs, tags, labels, version strings, shared types
+src/lib/helpers.ts      # pure helpers: links, drafts, counts, generators
+src/lib/updates.ts      # expo-updates OTA runtime helpers
+src/ui/styles.ts        # the shared StyleSheet
+src/ui/components.tsx    # presentational components (panels, stats, modals)
+src/ui/ErrorBoundary.tsx # top-level crash fallback
+src/services/citySync.ts # Supabase auth, two-way sync, invite join, Codex export
+src/storage/localCityStore.ts # AsyncStorage load/save with migration
+```
 
 ## Why Not Ionic?
 
@@ -184,6 +200,6 @@ The export code is token-based and temporary. Codex does not need the user's pho
 3. Add an export/share view that turns a city's inspirations into Codex-ready text.
 4. Replace local draft generation with a Supabase Edge Function AI summarizer and Feishu document reader when the manual Codex workflow is proven.
 5. Publish and verify each small capability through the `preview` channel OTA flow.
-6. Replace manual sync with realtime updates and conflict handling.
+6. Build on the manual two-way sync with realtime updates and server-side tombstones for cross-device deletes.
 7. Add generated invite links that open a specific city in the app.
 8. Add maps, link previews, and photo memories.

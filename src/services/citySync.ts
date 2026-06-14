@@ -151,6 +151,128 @@ export async function pushActiveCity(state: LocalCityState, session: Session) {
   };
 }
 
+// Two-way sync for the active city: pull remote entries, merge with local by
+// updatedAt (last write wins), push the entries that changed locally, and drop
+// entries that were synced before but have since disappeared remotely (treated
+// as deleted by another member). Without server tombstones this is the safest
+// merge for a small friends group.
+export async function syncActiveCity(state: LocalCityState, session: Session) {
+  const client = requireSupabase();
+  const activeCity = state.cities.find((city) => city.id === state.activeCityId);
+
+  if (!activeCity) {
+    throw new Error('没有找到当前城市空间。');
+  }
+
+  const remoteEntries = await fetchRemoteEntries(activeCity.id, true);
+  const remoteById = new Map(remoteEntries.map((entry) => [entry.id, entry]));
+  const localForCity = state.entries.filter((entry) => entry.cityId === activeCity.id);
+
+  const merged = new Map<string, CityEntry>();
+  const entriesToPush: CityEntry[] = [];
+
+  for (const local of localForCity) {
+    const key = local.remoteId ?? local.id;
+    const remote = remoteById.get(key);
+
+    if (!remote) {
+      if (local.syncStatus === 'synced') {
+        // Previously on the server, now gone → another member deleted it.
+        continue;
+      }
+
+      const pending = { ...local, remoteId: key };
+      merged.set(key, pending);
+      entriesToPush.push(pending);
+      continue;
+    }
+
+    if (Date.parse(local.updatedAt) > Date.parse(remote.updatedAt)) {
+      const pending = { ...local, remoteId: key };
+      merged.set(key, pending);
+      entriesToPush.push(pending);
+    } else {
+      merged.set(key, remote);
+    }
+  }
+
+  for (const remote of remoteEntries) {
+    if (!merged.has(remote.id)) {
+      merged.set(remote.id, remote);
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  // The city row can only be updated by its owner under RLS; joined members
+  // still sync entries, so a city upsert failure must not block the merge.
+  try {
+    const { error: cityError } = await client.from('cities').upsert({
+      id: activeCity.id,
+      title: activeCity.title,
+      destination: activeCity.destination,
+      date_range: activeCity.dateRange,
+      invite_code: activeCity.inviteCode,
+      member_names: activeCity.members,
+      owner_id: session.user.id,
+      updated_at: now,
+    });
+
+    if (cityError) {
+      throw cityError;
+    }
+  } catch {
+    // Non-owner member: keep going and sync the shared entries.
+  }
+
+  if (entriesToPush.length > 0) {
+    const { error: entryError } = await client
+      .from('city_entries')
+      .upsert(
+        entriesToPush.map((entry) =>
+          mapLocalEntryToRemotePayload(entry, activeCity.id, session.user.id, true),
+        ),
+      );
+
+    if (entryError) {
+      if (!isSourceColumnError(entryError)) {
+        throw entryError;
+      }
+
+      const { error: fallbackError } = await client
+        .from('city_entries')
+        .upsert(
+          entriesToPush.map((entry) =>
+            mapLocalEntryToRemotePayload(entry, activeCity.id, session.user.id, false),
+          ),
+        );
+
+      if (fallbackError) {
+        throw fallbackError;
+      }
+    }
+  }
+
+  const syncedEntriesForCity = Array.from(merged.values())
+    .map((entry) => ({
+      ...entry,
+      remoteId: entry.remoteId ?? entry.id,
+      syncStatus: 'synced' as const,
+    }))
+    .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
+
+  return {
+    ...state,
+    cities: state.cities.map((city) =>
+      city.id === activeCity.id ? { ...city, remoteId: activeCity.id, updatedAt: now } : city,
+    ),
+    entries: [
+      ...syncedEntriesForCity,
+      ...state.entries.filter((entry) => entry.cityId !== activeCity.id),
+    ],
+  };
+}
+
 export async function joinCityByInvite(inviteCode: string) {
   const client = requireSupabase();
   const code = inviteCode.trim().toUpperCase();
