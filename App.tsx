@@ -3,9 +3,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Updates from 'expo-updates';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -53,8 +56,8 @@ const syncLabels: Record<CityEntry['syncStatus'], string> = {
   error: '待重试',
 };
 
-const appCapabilityVersion = '版本 1.0.8 · 功能 2026-06-06.6';
-const updateSuccessSignal = '看到 Codex 导出码就是新版本。';
+const appCapabilityVersion = '版本 1.0.9 · 功能 2026-06-14.2';
+const updateSuccessSignal = '列表上方有搜索框、每条记录有「编辑」按钮，就是新版本。';
 
 type UpdateStatus = 'idle' | 'unsupported' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'error';
 type CodexExportState = { token: string; expiresAt: string };
@@ -75,6 +78,9 @@ export default function App() {
   const [draftUrl, setDraftUrl] = useState('');
   const [draftAiSummary, setDraftAiSummary] = useState('');
   const [draftTag, setDraftTag] = useState(tags[0]);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [filterTag, setFilterTag] = useState<string | null>(null);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<CityEntry | null>(null);
   const [codexExport, setCodexExport] = useState<CodexExportState | null>(null);
   const [cityName, setCityName] = useState('');
@@ -179,6 +185,13 @@ export default function App() {
     return () => subscription.remove();
   }, [isHydrated]);
 
+  useEffect(() => {
+    // Clear list filters when the user switches tab or city so the new view
+    // always starts from the full list.
+    setSearchText('');
+    setFilterTag(null);
+  }, [activeTab, cityState.activeCityId]);
+
   const activeCity = useMemo(
     () =>
       cityState.cities.find((city) => city.id === cityState.activeCityId) ??
@@ -196,6 +209,26 @@ export default function App() {
     () => entriesForCity.filter((entry) => entry.kind === activeTab),
     [activeTab, entriesForCity],
   );
+
+  const visibleEntries = useMemo(() => {
+    const keyword = searchText.trim().toLowerCase();
+
+    return activeEntries.filter((entry) => {
+      if (filterTag && entry.tag !== filterTag) {
+        return false;
+      }
+
+      if (!keyword) {
+        return true;
+      }
+
+      const haystack = `${entry.title} ${entry.note} ${entry.aiSummary ?? ''}`.toLowerCase();
+
+      return haystack.includes(keyword);
+    });
+  }, [activeEntries, filterTag, searchText]);
+
+  const isFiltering = Boolean(searchText.trim() || filterTag);
 
   const ideaEntries = useMemo(
     () => entriesForCity.filter((entry) => entry.kind === 'idea'),
@@ -234,6 +267,7 @@ export default function App() {
     }));
     setCodexExport(null);
     setActiveTab('idea');
+    resetDraft();
     setScreen('detail');
   }
 
@@ -242,6 +276,7 @@ export default function App() {
     const destination = cityFocus.trim();
 
     if (!title) {
+      setStorageMessage('先填城市名再创建');
       return;
     }
 
@@ -273,7 +308,33 @@ export default function App() {
     setCityName('');
     setCityFocus('');
     setActiveTab('idea');
+    resetDraft();
     setScreen('detail');
+  }
+
+  function resetDraft() {
+    setDraftTitle('');
+    setDraftNote('');
+    setDraftUrl('');
+    setDraftAiSummary('');
+    setDraftTag(tags[0]);
+    setEditingEntryId(null);
+  }
+
+  function startEditEntry(entry: CityEntry) {
+    setActiveTab(entry.kind);
+    setEditingEntryId(entry.id);
+    setDraftTitle(entry.title);
+    setDraftNote(entry.note);
+    setDraftUrl(entry.sourceUrl ?? '');
+    setDraftAiSummary(entry.aiSummary ?? '');
+    setDraftTag(entry.tag);
+    setStorageMessage(`正在编辑${kindLabels[entry.kind]}，改完点保存`);
+  }
+
+  function cancelEdit() {
+    resetDraft();
+    setStorageMessage('已取消编辑');
   }
 
   function addEntry() {
@@ -292,10 +353,37 @@ export default function App() {
     const finalNote = getDraftNote(note, sourceUrl, activeTab);
 
     if (!title || !finalNote) {
+      setStorageMessage('标题或内容还没填，补一句再保存');
       return;
     }
 
     const now = new Date().toISOString();
+
+    // Editing an existing entry: update in place and queue it for re-sync.
+    if (editingEntryId) {
+      setCityState((current) => ({
+        ...current,
+        entries: current.entries.map((entry) =>
+          entry.id === editingEntryId
+            ? {
+                ...entry,
+                title,
+                note: finalNote,
+                sourceUrl: sourceUrl || undefined,
+                aiSummary: draftAiSummary || undefined,
+                tag: draftTag,
+                meta: '已编辑',
+                updatedAt: now,
+                syncStatus: entry.syncStatus === 'synced' ? 'local' : entry.syncStatus,
+              }
+            : entry,
+        ),
+      }));
+      resetDraft();
+      setStorageMessage(`${kindLabels[activeTab]}已更新`);
+      return;
+    }
+
     const randomSuffix = Math.random().toString(36).slice(2, 8);
 
     setCityState((current) => ({
@@ -319,10 +407,8 @@ export default function App() {
         ...current.entries,
       ],
     }));
-    setDraftTitle('');
-    setDraftNote('');
-    setDraftUrl('');
-    setDraftAiSummary('');
+    resetDraft();
+    setStorageMessage(`${kindLabels[activeTab]}已添加`);
   }
 
   function handlePrepareInspirationLink() {
@@ -435,10 +521,7 @@ export default function App() {
       ],
     }));
     setActiveTab('guide');
-    setDraftTitle('');
-    setDraftNote('');
-    setDraftUrl('');
-    setDraftAiSummary('');
+    resetDraft();
     setStorageMessage('攻略草稿已生成');
   }
 
@@ -472,10 +555,7 @@ export default function App() {
       ],
     }));
     setActiveTab('plan');
-    setDraftTitle('');
-    setDraftNote('');
-    setDraftUrl('');
-    setDraftAiSummary('');
+    resetDraft();
     setStorageMessage('行程草稿已生成');
   }
 
@@ -508,6 +588,44 @@ export default function App() {
 
     setPendingDeleteEntry(null);
     void handleDeleteEntry(entry);
+  }
+
+  function handleDeleteCity(city: CitySpace) {
+    if (cityState.cities.length <= 1) {
+      setStorageMessage('至少保留一个城市');
+      return;
+    }
+
+    Alert.alert(
+      `删除城市「${city.title}」？`,
+      '会从本机移除这个城市及它的全部灵感、攻略、行程和回忆。已同步到共享空间的内容不受影响。',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => {
+            setCityState((current) => {
+              const remaining = current.cities.filter((item) => item.id !== city.id);
+              const nextCities = remaining.length ? remaining : defaultLocalState.cities;
+              const nextActiveId =
+                current.activeCityId === city.id ? nextCities[0].id : current.activeCityId;
+
+              return {
+                ...current,
+                activeCityId: nextActiveId,
+                cities: nextCities,
+                entries: current.entries.filter((entry) => entry.cityId !== city.id),
+              };
+            });
+            resetDraft();
+            setCodexExport(null);
+            setScreen('home');
+            setStorageMessage(`已删除城市「${city.title}」`);
+          },
+        },
+      ],
+    );
   }
 
   async function handleDeleteEntry(entry: CityEntry) {
@@ -742,7 +860,15 @@ export default function App() {
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
+        <KeyboardAvoidingView
+          style={styles.keyboardAvoider}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+        <ScrollView
+          contentContainerStyle={styles.screen}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.header}>
             <View>
               <Text style={styles.kicker}>Tripmates</Text>
@@ -830,6 +956,7 @@ export default function App() {
             </Pressable>
           </View>
         </ScrollView>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     );
   }
@@ -842,7 +969,15 @@ export default function App() {
         onCancel={cancelPendingDelete}
         onConfirm={confirmPendingDelete}
       />
-      <ScrollView contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
+      <KeyboardAvoidingView
+        style={styles.keyboardAvoider}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView
+        contentContainerStyle={styles.screen}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.header}>
           <View>
             <Text style={styles.kicker}>Tripmates</Text>
@@ -886,6 +1021,18 @@ export default function App() {
             <Stat label="行程" value={counts.plan} tone="amber" />
             <Stat label="回忆" value={counts.memory} tone="rose" />
           </View>
+          {cityState.cities.length > 1 ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => handleDeleteCity(activeCity)}
+              style={({ pressed }) => [
+                styles.deleteCityButton,
+                pressed && styles.secondaryButtonPressed,
+              ]}
+            >
+              <Text style={styles.deleteCityText}>删除这个城市</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <View style={styles.guidePanel}>
@@ -1036,7 +1183,9 @@ export default function App() {
         ) : null}
 
         <View style={styles.composer}>
-          <Text style={styles.sectionLabel}>{getComposerTitle(activeTab)}</Text>
+          <Text style={styles.sectionLabel}>
+            {editingEntryId ? `编辑${kindLabels[activeTab]}` : getComposerTitle(activeTab)}
+          </Text>
           <TextInput
             value={draftTitle}
             onChangeText={setDraftTitle}
@@ -1115,22 +1264,109 @@ export default function App() {
               );
             })}
           </View>
-          <Pressable
-            accessibilityRole="button"
-            onPress={addEntry}
-            style={({ pressed }) => [styles.primaryButton, pressed && styles.primaryButtonPressed]}
-          >
-            <Text style={styles.primaryButtonText}>添加</Text>
-          </Pressable>
+          {editingEntryId ? (
+            <View style={styles.editActionRow}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={cancelEdit}
+                style={({ pressed }) => [
+                  styles.cancelEditButton,
+                  pressed && styles.secondaryButtonPressed,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>取消</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={addEntry}
+                style={({ pressed }) => [
+                  styles.saveEditButton,
+                  pressed && styles.primaryButtonPressed,
+                ]}
+              >
+                <Text style={styles.primaryButtonText}>保存修改</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              onPress={addEntry}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.primaryButtonPressed]}
+            >
+              <Text style={styles.primaryButtonText}>添加</Text>
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.listHeader}>
           <Text style={styles.sectionTitle}>{kindLabels[activeTab]}</Text>
-          <Text style={styles.sectionCount}>{activeEntries.length} 条</Text>
+          <Text style={styles.sectionCount}>
+            {isFiltering ? `${visibleEntries.length} / ${activeEntries.length} 条` : `${activeEntries.length} 条`}
+          </Text>
         </View>
 
+        {activeEntries.length > 0 ? (
+          <View style={styles.filterPanel}>
+            <TextInput
+              value={searchText}
+              onChangeText={setSearchText}
+              placeholder={`搜索${kindLabels[activeTab]}标题或内容`}
+              placeholderTextColor="#8a94a6"
+              style={[styles.input, styles.searchInput]}
+            />
+            <View style={styles.filterTagRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: filterTag === null }}
+                onPress={() => setFilterTag(null)}
+                style={[styles.tagChip, filterTag === null && styles.tagChipActive]}
+              >
+                <Text style={[styles.tagText, filterTag === null && styles.tagTextActive]}>全部</Text>
+              </Pressable>
+              {tags.map((tag) => {
+                const isActive = filterTag === tag;
+
+                return (
+                  <Pressable
+                    key={tag}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isActive }}
+                    onPress={() => setFilterTag(isActive ? null : tag)}
+                    style={[styles.tagChip, isActive && styles.tagChipActive]}
+                  >
+                    <Text style={[styles.tagText, isActive && styles.tagTextActive]}>{tag}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
         <View style={styles.entryList}>
-          {activeEntries.map((entry) => {
+          {activeEntries.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyStateText}>{getEmptyStateText(activeTab)}</Text>
+            </View>
+          ) : null}
+          {activeEntries.length > 0 && visibleEntries.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyStateText}>没有匹配的记录，换个关键词或标签试试。</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setSearchText('');
+                  setFilterTag(null);
+                }}
+                style={({ pressed }) => [
+                  styles.clearFilterButton,
+                  pressed && styles.secondaryButtonPressed,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>清除筛选</Text>
+              </Pressable>
+            </View>
+          ) : null}
+          {visibleEntries.map((entry) => {
             const canDeleteEntry = isDeletableEntryKind(entry.kind);
 
             return (
@@ -1181,6 +1417,19 @@ export default function App() {
                   <Text style={styles.entryAuthor}>由 {entry.author} 添加</Text>
                   <View style={styles.entryMetaActions}>
                     <Text style={styles.entryMeta}>{entry.meta}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`编辑${kindLabels[entry.kind]}`}
+                      disabled={isRemoteBusy}
+                      onPress={() => startEditEntry(entry)}
+                      style={({ pressed }) => [
+                        styles.editEntryButton,
+                        pressed && styles.secondaryButtonPressed,
+                        isRemoteBusy && styles.buttonDisabled,
+                      ]}
+                    >
+                      <Text style={styles.editEntryText}>编辑</Text>
+                    </Pressable>
                     {canDeleteEntry ? (
                       <Pressable
                         accessibilityRole="button"
@@ -1203,6 +1452,7 @@ export default function App() {
           })}
         </View>
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -1439,6 +1689,22 @@ function getComposerTitle(activeTab: EntryKind) {
   return `添加到${kindLabels[activeTab]}`;
 }
 
+function getEmptyStateText(activeTab: EntryKind) {
+  if (activeTab === 'idea') {
+    return '还没有灵感。粘贴一条小红书/抖音链接，或写一句想去的地方。';
+  }
+
+  if (activeTab === 'guide') {
+    return '还没有攻略。可以关联飞书文档，或在上方用灵感一键生成攻略草稿。';
+  }
+
+  if (activeTab === 'plan') {
+    return '还没有行程。先准备好攻略，再用上方按钮生成行程草稿。';
+  }
+
+  return '还没有回忆。旅行回来后，把想留下的瞬间记在这里。';
+}
+
 function getTitlePlaceholder(activeTab: EntryKind) {
   if (activeTab === 'idea') {
     return '标题，可不填，比如 喀什咖啡店';
@@ -1511,8 +1777,10 @@ function formatExportExpiry(expiresAt: string) {
   return `${hours}:${minutes}`;
 }
 
-function isDeletableEntryKind(kind: EntryKind) {
-  return kind === 'idea' || kind === 'guide';
+function isDeletableEntryKind(_kind: EntryKind) {
+  // All entry kinds can be removed; synced ones still go through the remote
+  // delete path inside handleDeleteEntry when the user is logged in.
+  return true;
 }
 
 function isOtaUpdateRuntimeAvailable() {
@@ -2664,5 +2932,97 @@ const styles = StyleSheet.create({
     color: '#a23b31',
     fontSize: 12,
     fontWeight: '900',
+  },
+  keyboardAvoider: {
+    flex: 1,
+  },
+  deleteCityButton: {
+    alignItems: 'center',
+    backgroundColor: '#fbecea',
+    borderRadius: 8,
+    justifyContent: 'center',
+    marginTop: 12,
+    minHeight: 40,
+  },
+  deleteCityText: {
+    color: '#a23b31',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  editActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+  },
+  cancelEditButton: {
+    alignItems: 'center',
+    backgroundColor: '#e9eef6',
+    borderRadius: 8,
+    justifyContent: 'center',
+    minHeight: 46,
+    paddingHorizontal: 20,
+  },
+  saveEditButton: {
+    alignItems: 'center',
+    backgroundColor: '#152033',
+    borderRadius: 8,
+    flex: 1,
+    justifyContent: 'center',
+    minHeight: 46,
+  },
+  editEntryButton: {
+    backgroundColor: '#eef4fb',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  editEntryText: {
+    color: '#2f5a8c',
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  emptyState: {
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderColor: '#dde7f2',
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 22,
+    ...panelShadow,
+  },
+  emptyStateText: {
+    color: '#647187',
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 20,
+    textAlign: 'center',
+  },
+  filterPanel: {
+    backgroundColor: '#ffffff',
+    borderColor: '#dde7f2',
+    borderRadius: 8,
+    borderWidth: 1,
+    marginTop: 10,
+    padding: 12,
+    ...panelShadow,
+  },
+  searchInput: {
+    marginBottom: 4,
+  },
+  filterTagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  clearFilterButton: {
+    alignItems: 'center',
+    backgroundColor: '#e9eef6',
+    borderRadius: 8,
+    justifyContent: 'center',
+    minHeight: 40,
+    paddingHorizontal: 18,
   },
 });

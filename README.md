@@ -14,6 +14,9 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Itinerary entries can be generated from the current city's guide board and linked guide documents.
 - Seed city cards for Xinjiang and Guangxi.
 - Local persistent card creation with AsyncStorage.
+- Entries can be edited in place and any entry kind can be deleted; cities can be removed locally too.
+- Each board has a keyword search box and tag filter for finding entries as a city grows.
+- Stored local data is migrated/normalized on load instead of being wiped when the state shape changes.
 - Optional Supabase login, city sync, and invite-code join flow.
 - EAS Update support with an in-app update prompt for compatible OTA changes.
 - Mobile-first UI that runs in Expo Go while the product shape is still changing.
@@ -146,7 +149,7 @@ Friends collect Xiaohongshu/Douyin links in Tripmates
 
 Xiaohongshu image-text posts, long notes, and Douyin posts with clear captions are easier to organize than pure short videos because they usually include explicit names, addresses, prices, route order, and caveats. For short videos, add a one-line note in Tripmates explaining why it is worth saving.
 
-Idea and guide cards can be deleted from the card footer. If a card has already been synced, the user must be logged in and the Supabase delete policy from `supabase/migrations/20260606000000_allow_entry_delete.sql` must be applied.
+Any entry can be edited (the card footer `编辑` button) or deleted (the `删除` button) from the card footer. Editing a synced entry marks it local again so the next sync pushes the change. If a card has already been synced, the user must be logged in to delete it remotely and the Supabase delete policy from `supabase/migrations/20260606000000_allow_entry_delete.sql` must be applied.
 
 The in-app guide and itinerary generation buttons are draft helpers for the main organizer. Friends should collect links and add context first, then let the main organizer decide when to generate a guide or itinerary draft from the shared material.
 
