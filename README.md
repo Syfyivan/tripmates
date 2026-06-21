@@ -16,6 +16,7 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Any entry can record a cost; the city shows a budget summary with the total, a per-member split, and a per-tag breakdown.
 - Each city has a packing checklist with add, check-off progress, and delete (kept on-device for now; not yet synced).
 - Memory entries can hold photos: the data model, on-device storage, sync-preservation, and thumbnail rendering are in place; picking from the album turns on after a one-step install (see "Photos" below).
+- Any entry can record a place (a name or `lat,lng`); the card shows a "在地图打开" button that launches the system maps app. An embedded map view is a follow-up (see "Maps" below).
 - Seed city cards for Xinjiang and Guangxi.
 - Local persistent card creation with AsyncStorage.
 - Entries can be edited in place and any entry kind can be deleted; cities can be removed locally too.
@@ -103,6 +104,13 @@ alter table public.city_entries
 add column if not exists amount numeric;
 ```
 
+And for per-entry places so the maps link syncs between members:
+
+```sql
+alter table public.city_entries
+add column if not exists location text;
+```
+
 ## Photos (one-step activation)
 
 Memory photos are fully wired except the album picker, which needs the
@@ -140,6 +148,18 @@ app runnable. To turn it on:
 
 The storage, sync-preservation, and thumbnail rendering for `entry.photos` are
 already in place, so no other changes are needed.
+
+## Maps (follow-up for an embedded view)
+
+Each entry can hold a place and open it in the system maps app today via the
+`location` field — no extra dependency. An **embedded** map (pins for every
+located entry inside the app) needs the `react-native-maps` native module, which
+could not be installed in the sandbox where this was built. To add it later:
+
+1. `npx expo install react-native-maps`.
+2. Build a screen that renders a `MapView` with a `Marker` for each entry whose
+   `location` parses as `lat,lng` (free-text names would need geocoding first).
+   The `location` data is already collected, stored, and synced.
 
 ## Distribution Path
 

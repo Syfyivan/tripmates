@@ -143,6 +143,7 @@ function normalizeEntry(raw: unknown): CityEntry | null {
     photos: Array.isArray(raw.photos)
       ? raw.photos.filter((uri): uri is string => typeof uri === 'string' && uri.length > 0)
       : undefined,
+    location: typeof raw.location === 'string' && raw.location.length > 0 ? raw.location : undefined,
     tag: asString(raw.tag, '景点'),
     author: asString(raw.author, '我'),
     meta: asString(raw.meta, ''),

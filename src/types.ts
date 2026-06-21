@@ -16,6 +16,9 @@ export type CityEntry = {
   // Local photo URIs (mainly for memory entries). On-device only for now — not
   // sent to Supabase, and preserved locally across syncs.
   photos?: string[];
+  // A place: either a "lat,lng" pair or a free-text name. Used to open the
+  // system maps app; an embedded map can consume the same field later.
+  location?: string;
   tag: string;
   author: string;
   meta: string;

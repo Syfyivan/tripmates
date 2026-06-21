@@ -71,6 +71,8 @@ import {
   summarizeCityBudget,
   getPackingProgress,
   sortPackingItems,
+  buildMapUrl,
+  clipText,
 } from './src/lib/helpers';
 import { isOtaUpdateRuntimeAvailable, getInitialUpdateMessage } from './src/lib/updates';
 import { ErrorBoundary } from './src/ui/ErrorBoundary';
@@ -92,6 +94,7 @@ function App() {
   const [draftAiSummary, setDraftAiSummary] = useState('');
   const [draftDate, setDraftDate] = useState('');
   const [draftAmount, setDraftAmount] = useState('');
+  const [draftLocation, setDraftLocation] = useState('');
   const [draftTag, setDraftTag] = useState(tags[0]);
   const [packingDraft, setPackingDraft] = useState('');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
@@ -353,6 +356,7 @@ function App() {
     setDraftAiSummary('');
     setDraftDate('');
     setDraftAmount('');
+    setDraftLocation('');
     setDraftTag(tags[0]);
     setEditingEntryId(null);
   }
@@ -366,6 +370,7 @@ function App() {
     setDraftAiSummary(entry.aiSummary ?? '');
     setDraftDate(entry.date ?? '');
     setDraftAmount(typeof entry.amount === 'number' ? String(entry.amount) : '');
+    setDraftLocation(entry.location ?? '');
     setDraftTag(entry.tag);
     setStorageMessage(`正在编辑${kindLabels[entry.kind]}，改完点保存`);
   }
@@ -411,6 +416,8 @@ function App() {
       return;
     }
 
+    const location = draftLocation.trim() || undefined;
+
     const now = new Date().toISOString();
 
     // Editing an existing entry: update in place and queue it for re-sync.
@@ -427,6 +434,7 @@ function App() {
                 aiSummary: draftAiSummary || undefined,
                 date: planDate || undefined,
                 amount: amount ?? undefined,
+                location,
                 tag: draftTag,
                 meta: '已编辑',
                 updatedAt: now,
@@ -455,6 +463,7 @@ function App() {
           aiSummary: draftAiSummary || undefined,
           date: planDate || undefined,
           amount: amount ?? undefined,
+          location,
           tag: draftTag,
           author: session?.user.email ?? '我',
           meta: '刚刚添加',
@@ -990,6 +999,18 @@ function App() {
             ))}
           </View>
         ) : null}
+        {entry.location ? (
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => openEntryLink(buildMapUrl(entry.location!))}
+            style={({ pressed }) => [styles.mapLink, pressed && styles.sourceLinkPressed]}
+          >
+            <Text style={styles.mapLinkLabel}>📍 地点</Text>
+            <Text style={styles.mapLinkText} numberOfLines={1}>
+              {clipText(entry.location, 24)} · 在地图打开
+            </Text>
+          </Pressable>
+        ) : null}
         {entry.sourceUrl ? (
           <Pressable
             accessibilityRole="link"
@@ -1500,6 +1521,18 @@ function App() {
             value={draftAmount}
             onChangeText={setDraftAmount}
             placeholder="如 380，单位元"
+            placeholderTextColor="#8a94a6"
+            style={[styles.input, styles.linkInput]}
+          />
+          <View style={styles.inputLabelRow}>
+            <Text style={styles.inputLabel}>地点</Text>
+            <Text style={styles.inputMeta}>可不填 · 地名或坐标，可一键导航</Text>
+          </View>
+          <TextInput
+            autoCapitalize="none"
+            value={draftLocation}
+            onChangeText={setDraftLocation}
+            placeholder="如 喀什古城 或 39.47,75.99"
             placeholderTextColor="#8a94a6"
             style={[styles.input, styles.linkInput]}
           />

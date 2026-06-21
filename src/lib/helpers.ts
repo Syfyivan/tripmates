@@ -500,6 +500,24 @@ export function summarizeCityBudget(entries: CityEntry[], memberCount: number): 
   };
 }
 
+// --- Location helpers -------------------------------------------------------
+
+// Build a maps URL from a place that is either a "lat,lng" pair or a free-text
+// name. Uses the universal Google Maps query link so it opens the maps app (or
+// the browser as a fallback) on both iOS and Android.
+export function buildMapUrl(location: string) {
+  const value = location.trim();
+
+  if (!value) {
+    return '';
+  }
+
+  const coordMatch = value.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  const query = coordMatch ? `${coordMatch[1]},${coordMatch[2]}` : value;
+
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
 // --- Packing helpers --------------------------------------------------------
 
 export function getPackingProgress(items: PackingItem[]) {

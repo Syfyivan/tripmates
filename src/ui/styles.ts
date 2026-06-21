@@ -1225,4 +1225,25 @@ export const styles = StyleSheet.create({
     lineHeight: 18,
     marginTop: 10,
   },
+  mapLink: {
+    alignItems: 'center',
+    backgroundColor: '#eaf3ec',
+    borderRadius: 8,
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  mapLinkLabel: {
+    color: '#27613a',
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  mapLinkText: {
+    color: '#152033',
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '800',
+  },
 });
