@@ -500,6 +500,87 @@ export function summarizeCityBudget(entries: CityEntry[], memberCount: number): 
   };
 }
 
+// --- City export ------------------------------------------------------------
+
+function entryMarkdownLines(entry: CityEntry): string[] {
+  const lines: string[] = [];
+  const amount = typeof entry.amount === 'number' ? `（${formatAmount(entry.amount)}）` : '';
+
+  lines.push(`- **${entry.title}**${amount}`);
+
+  if (entry.note) {
+    lines.push(`  ${entry.note.replace(/\n+/g, ' ').trim()}`);
+  }
+
+  if (entry.location) {
+    lines.push(`  📍 ${entry.location}`);
+  }
+
+  if (entry.sourceUrl) {
+    lines.push(`  🔗 ${getLinkSourceName(entry.sourceUrl)}: ${entry.sourceUrl}`);
+  }
+
+  return lines;
+}
+
+// Render the whole city — budget, every board (itinerary as a dated timeline),
+// and the packing list — as Markdown for the system share sheet.
+export function buildCityMarkdown({
+  city,
+  entries,
+  packing,
+}: {
+  city: CitySpace;
+  entries: CityEntry[];
+  packing: PackingItem[];
+}) {
+  const lines: string[] = [`# ${city.title}`, '', `${city.dateRange} · ${city.destination}`];
+
+  const budget = summarizeCityBudget(entries, city.members.length);
+  if (budget.entryCount > 0) {
+    lines.push('', '## 预算', `- 总花费：${formatAmount(budget.total)}`);
+    if (budget.perPerson !== null) {
+      lines.push(`- 人均（AA）：${formatAmount(budget.perPerson)}`);
+    }
+    for (const item of budget.byTag) {
+      lines.push(`- ${item.tag}：${formatAmount(item.amount)}`);
+    }
+  }
+
+  for (const tab of tabs) {
+    const board = entries.filter((entry) => entry.kind === tab.key);
+    if (board.length === 0) {
+      continue;
+    }
+
+    lines.push('', `## ${tab.label}`);
+
+    if (tab.key === 'plan') {
+      for (const group of groupPlanEntriesByDate(board)) {
+        lines.push('', `### ${group.dayLabel}　${group.dateLabel}`);
+        for (const entry of group.entries) {
+          lines.push(...entryMarkdownLines(entry));
+        }
+      }
+    } else {
+      for (const entry of board) {
+        lines.push(...entryMarkdownLines(entry));
+      }
+    }
+  }
+
+  if (packing.length > 0) {
+    lines.push('', '## 打包清单');
+    for (const item of packing) {
+      lines.push(`- [${item.done ? 'x' : ' '}] ${item.label}`);
+    }
+  }
+
+  lines.push('', '_由 Tripmates 导出_');
+
+  return lines.join('\n');
+}
+
 // --- Location helpers -------------------------------------------------------
 
 // Build a maps URL from a place that is either a "lat,lng" pair or a free-text

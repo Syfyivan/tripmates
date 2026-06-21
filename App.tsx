@@ -12,6 +12,7 @@ import {
   Pressable,
   SafeAreaView,
   ScrollView,
+  Share,
   Text,
   TextInput,
   View,
@@ -73,6 +74,7 @@ import {
   sortPackingItems,
   buildMapUrl,
   clipText,
+  buildCityMarkdown,
 } from './src/lib/helpers';
 import { isOtaUpdateRuntimeAvailable, getInitialUpdateMessage } from './src/lib/updates';
 import { ErrorBoundary } from './src/ui/ErrorBoundary';
@@ -519,6 +521,20 @@ function App() {
       ...current,
       packing: current.packing.filter((item) => item.id !== itemId),
     }));
+  }
+
+  async function handleShareCity() {
+    const markdown = buildCityMarkdown({
+      city: activeCity,
+      entries: entriesForCity,
+      packing: cityState.packing.filter((item) => item.cityId === activeCity.id),
+    });
+
+    try {
+      await Share.share({ title: activeCity.title, message: markdown });
+    } catch {
+      setStorageMessage('分享没有完成，可稍后再试');
+    }
   }
 
   function handlePrepareInspirationLink() {
@@ -1243,6 +1259,16 @@ function App() {
             <Stat label="行程" value={counts.plan} tone="amber" />
             <Stat label="回忆" value={counts.memory} tone="rose" />
           </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={handleShareCity}
+            style={({ pressed }) => [
+              styles.shareCityButton,
+              pressed && styles.secondaryButtonPressed,
+            ]}
+          >
+            <Text style={styles.secondaryButtonText}>导出 / 分享这座城市</Text>
+          </Pressable>
           {cityState.cities.length > 1 ? (
             <Pressable
               accessibilityRole="button"

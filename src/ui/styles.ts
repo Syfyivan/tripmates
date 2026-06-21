@@ -902,6 +902,14 @@ export const styles = StyleSheet.create({
   keyboardAvoider: {
     flex: 1,
   },
+  shareCityButton: {
+    alignItems: 'center',
+    backgroundColor: '#eef4fb',
+    borderRadius: 8,
+    justifyContent: 'center',
+    marginTop: 12,
+    minHeight: 44,
+  },
   deleteCityButton: {
     alignItems: 'center',
     backgroundColor: '#fbecea',

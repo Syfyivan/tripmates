@@ -17,6 +17,7 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Each city has a packing checklist with add, check-off progress, and delete (kept on-device for now; not yet synced).
 - Memory entries can hold photos: the data model, on-device storage, sync-preservation, and thumbnail rendering are in place; picking from the album turns on after a one-step install (see "Photos" below).
 - Any entry can record a place (a name or `lat,lng`); the card shows a "在地图打开" button that launches the system maps app. An embedded map view is a follow-up (see "Maps" below).
+- A city can be exported to Markdown (budget, the dated itinerary timeline, every board, and the packing list) and sent through the system share sheet.
 - Seed city cards for Xinjiang and Guangxi.
 - Local persistent card creation with AsyncStorage.
 - Entries can be edited in place and any entry kind can be deleted; cities can be removed locally too.
