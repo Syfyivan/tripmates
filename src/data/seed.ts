@@ -1,4 +1,4 @@
-import { LocalCityState, CityEntry, CitySpace } from '../types';
+import { LocalCityState, CityEntry, CitySpace, PackingItem } from '../types';
 
 const now = '2026-05-31T00:00:00.000Z';
 
@@ -55,12 +55,29 @@ export const seedEntries: CityEntry[] = [
     syncStatus: 'local',
   },
   {
+    id: 'xinjiang-plan-0',
+    cityId: 'city-xinjiang',
+    kind: 'plan',
+    title: '独库进山',
+    note: '上午确认独库开放与油量，午后慢慢往赛里木湖方向走，晚上提前订好住处。',
+    tag: '交通',
+    date: '2026-07-03',
+    amount: 620,
+    author: 'Mia',
+    meta: '第 3 天',
+    createdAt: now,
+    updatedAt: now,
+    syncStatus: 'local',
+  },
+  {
     id: 'xinjiang-plan-1',
     cityId: 'city-xinjiang',
     kind: 'plan',
-    title: 'Day 4 赛里木湖',
+    title: '赛里木湖环湖',
     note: '早上环湖，午后去果子沟大桥方向看光线，晚上住伊宁或清水河看整体行程节奏。',
     tag: '景点',
+    date: '2026-07-04',
+    amount: 380,
     author: 'Ivan',
     meta: '第 4 天',
     createdAt: now,
@@ -113,6 +130,8 @@ export const seedEntries: CityEntry[] = [
     title: '北海两天收尾',
     note: '第一天银滩和侨港，第二天看天气决定涠洲岛或城市慢逛。',
     tag: '住宿',
+    date: '2026-08-12',
+    amount: 820,
     author: '朋友小队',
     meta: '两日线',
     createdAt: now,
@@ -121,9 +140,40 @@ export const seedEntries: CityEntry[] = [
   },
 ];
 
+export const seedPacking: PackingItem[] = [
+  {
+    id: 'xinjiang-pack-1',
+    cityId: 'city-xinjiang',
+    label: '防晒 + 墨镜（草原紫外线强）',
+    done: false,
+    author: 'Mia',
+    createdAt: now,
+    updatedAt: now,
+  },
+  {
+    id: 'xinjiang-pack-2',
+    cityId: 'city-xinjiang',
+    label: '冲锋衣 / 厚外套（早晚温差大）',
+    done: true,
+    author: 'Ivan',
+    createdAt: now,
+    updatedAt: now,
+  },
+  {
+    id: 'guangxi-pack-1',
+    cityId: 'city-guangxi',
+    label: '雨具（南方多雨）',
+    done: false,
+    author: '朋友小队',
+    createdAt: now,
+    updatedAt: now,
+  },
+];
+
 export const defaultLocalState: LocalCityState = {
-  version: 3,
+  version: 5,
   activeCityId: defaultCity.id,
   cities: defaultCities,
   entries: seedEntries,
+  packing: seedPacking,
 };

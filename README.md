@@ -12,6 +12,10 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Guide entries can be generated from the current city's inspiration board as a day-by-day draft.
 - Guide entries can store a Feishu/Lark document link as their source.
 - Itinerary entries can be generated from the current city's guide board and linked guide documents.
+- Itinerary entries can carry a calendar date and the itinerary board renders them as a day-by-day timeline (Day 1, Day 2, ...), with unscheduled items grouped at the end.
+- Any entry can record a cost; the city shows a budget summary with the total, a per-member split, and a per-tag breakdown.
+- Each city has a packing checklist with add, check-off progress, and delete (kept on-device for now; not yet synced).
+- Memory entries can hold photos: the data model, on-device storage, sync-preservation, and thumbnail rendering are in place; picking from the album turns on after a one-step install (see "Photos" below).
 - Seed city cards for Xinjiang and Guangxi.
 - Local persistent card creation with AsyncStorage.
 - Entries can be edited in place and any entry kind can be deleted; cities can be removed locally too.
@@ -82,6 +86,60 @@ alter table public.city_entries
 add column if not exists source_url text,
 add column if not exists ai_summary text;
 ```
+
+If your Supabase project predates itinerary dates, also run this once so plan-day
+dates sync between members (the app falls back to date-less sync if you skip it):
+
+```sql
+alter table public.city_entries
+add column if not exists plan_date text;
+```
+
+And once more for per-entry spending so the budget summary syncs (otherwise the
+app keeps amounts on-device and syncs everything else):
+
+```sql
+alter table public.city_entries
+add column if not exists amount numeric;
+```
+
+## Photos (one-step activation)
+
+Memory photos are fully wired except the album picker, which needs the
+`expo-image-picker` native module. It could not be installed in the sandbox where
+this was built (no network), so the picker is intentionally left out to keep the
+app runnable. To turn it on:
+
+1. Install the SDK-matched version: `npx expo install expo-image-picker`.
+2. Add the config plugin to `app.json` under `expo`:
+
+   ```json
+   "plugins": [
+     ["expo-image-picker", { "photosPermission": "Tripmates 需要访问相册，用来把旅行照片存进回忆看板。" }]
+   ]
+   ```
+
+3. In `App.tsx`, add `import * as ImagePicker from 'expo-image-picker';`, a
+   `const [draftPhotos, setDraftPhotos] = useState<string[]>([]);` state, reset it
+   in `resetDraft`, seed it from `entry.photos` in `startEditEntry`, include
+   `photos: draftPhotos.length ? draftPhotos : undefined` when building the entry
+   in `addEntry`, and wire a memory-tab button to:
+
+   ```ts
+   async function handleAddPhotos() {
+     const result = await ImagePicker.launchImageLibraryAsync({
+       mediaTypes: ['images'],
+       allowsMultipleSelection: true,
+       quality: 0.7,
+     });
+     if (!result.canceled) {
+       setDraftPhotos((current) => [...current, ...result.assets.map((asset) => asset.uri)]);
+     }
+   }
+   ```
+
+The storage, sync-preservation, and thumbnail rendering for `entry.photos` are
+already in place, so no other changes are needed.
 
 ## Distribution Path
 

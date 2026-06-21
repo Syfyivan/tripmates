@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Image,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -31,7 +32,7 @@ import {
   subscribeToAuthChanges,
 } from './src/services/citySync';
 import { loadLocalCityState, saveLocalCityState } from './src/storage/localCityStore';
-import { EntryKind, LocalCityState, CityEntry, CitySpace } from './src/types';
+import { EntryKind, LocalCityState, CityEntry, CitySpace, PackingItem } from './src/types';
 import { tabs, tags, kindLabels, syncLabels } from './src/constants';
 import type { UpdateStatus, CodexExportState } from './src/constants';
 import { styles } from './src/ui/styles';
@@ -40,6 +41,8 @@ import {
   DeleteConfirmModal,
   GuideGeneratorPanel,
   ItineraryGeneratorPanel,
+  BudgetPanel,
+  PackingPanel,
   Stat,
   MiniStat,
   UsageGuide,
@@ -60,6 +63,14 @@ import {
   buildGuideDocSummaryDraft,
   buildGuideDraftFromIdeas,
   buildPlanDraftFromGuides,
+  normalizePlanDate,
+  formatPlanDateLabel,
+  groupPlanEntriesByDate,
+  normalizeAmountInput,
+  formatAmount,
+  summarizeCityBudget,
+  getPackingProgress,
+  sortPackingItems,
 } from './src/lib/helpers';
 import { isOtaUpdateRuntimeAvailable, getInitialUpdateMessage } from './src/lib/updates';
 import { ErrorBoundary } from './src/ui/ErrorBoundary';
@@ -79,7 +90,10 @@ function App() {
   const [draftNote, setDraftNote] = useState('');
   const [draftUrl, setDraftUrl] = useState('');
   const [draftAiSummary, setDraftAiSummary] = useState('');
+  const [draftDate, setDraftDate] = useState('');
+  const [draftAmount, setDraftAmount] = useState('');
   const [draftTag, setDraftTag] = useState(tags[0]);
+  const [packingDraft, setPackingDraft] = useState('');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
   const [filterTag, setFilterTag] = useState<string | null>(null);
@@ -232,6 +246,12 @@ function App() {
 
   const isFiltering = Boolean(searchText.trim() || filterTag);
 
+  // Itinerary entries are shown as a day-by-day timeline instead of a flat list.
+  const planGroups = useMemo(
+    () => (activeTab === 'plan' ? groupPlanEntriesByDate(visibleEntries) : []),
+    [activeTab, visibleEntries],
+  );
+
   const ideaEntries = useMemo(
     () => entriesForCity.filter((entry) => entry.kind === 'idea'),
     [entriesForCity],
@@ -246,6 +266,18 @@ function App() {
     () => getCountsForCity(activeCity.id, cityState.entries),
     [activeCity.id, cityState.entries],
   );
+
+  const budgetSummary = useMemo(
+    () => summarizeCityBudget(entriesForCity, activeCity.members.length),
+    [entriesForCity, activeCity.members.length],
+  );
+
+  const packingForCity = useMemo(
+    () => sortPackingItems(cityState.packing.filter((item) => item.cityId === activeCity.id)),
+    [activeCity.id, cityState.packing],
+  );
+
+  const packingProgress = useMemo(() => getPackingProgress(packingForCity), [packingForCity]);
 
   const normalizedDraftUrl = useMemo(
     () => (activeTab === 'idea' || activeTab === 'guide' ? normalizeSourceUrl(draftUrl) : ''),
@@ -319,6 +351,8 @@ function App() {
     setDraftNote('');
     setDraftUrl('');
     setDraftAiSummary('');
+    setDraftDate('');
+    setDraftAmount('');
     setDraftTag(tags[0]);
     setEditingEntryId(null);
   }
@@ -330,6 +364,8 @@ function App() {
     setDraftNote(entry.note);
     setDraftUrl(entry.sourceUrl ?? '');
     setDraftAiSummary(entry.aiSummary ?? '');
+    setDraftDate(entry.date ?? '');
+    setDraftAmount(typeof entry.amount === 'number' ? String(entry.amount) : '');
     setDraftTag(entry.tag);
     setStorageMessage(`正在编辑${kindLabels[entry.kind]}，改完点保存`);
   }
@@ -359,6 +395,22 @@ function App() {
       return;
     }
 
+    const trimmedDate = activeTab === 'plan' ? draftDate.trim() : '';
+    const planDate = trimmedDate ? normalizePlanDate(trimmedDate) : '';
+
+    if (trimmedDate && !planDate) {
+      setStorageMessage('日期格式认不出，试试 2026-06-22 这样的写法');
+      return;
+    }
+
+    const trimmedAmount = draftAmount.trim();
+    const amount = trimmedAmount ? normalizeAmountInput(trimmedAmount) : null;
+
+    if (trimmedAmount && amount === null) {
+      setStorageMessage('花费金额认不出，填数字就行，比如 380');
+      return;
+    }
+
     const now = new Date().toISOString();
 
     // Editing an existing entry: update in place and queue it for re-sync.
@@ -373,6 +425,8 @@ function App() {
                 note: finalNote,
                 sourceUrl: sourceUrl || undefined,
                 aiSummary: draftAiSummary || undefined,
+                date: planDate || undefined,
+                amount: amount ?? undefined,
                 tag: draftTag,
                 meta: '已编辑',
                 updatedAt: now,
@@ -399,6 +453,8 @@ function App() {
           note: finalNote,
           sourceUrl: sourceUrl || undefined,
           aiSummary: draftAiSummary || undefined,
+          date: planDate || undefined,
+          amount: amount ?? undefined,
           tag: draftTag,
           author: session?.user.email ?? '我',
           meta: '刚刚添加',
@@ -411,6 +467,49 @@ function App() {
     }));
     resetDraft();
     setStorageMessage(`${kindLabels[activeTab]}已添加`);
+  }
+
+  function addPackingItem() {
+    const label = packingDraft.trim();
+
+    if (!label) {
+      setStorageMessage('先写一句要带的东西');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const randomSuffix = Math.random().toString(36).slice(2, 8);
+    const newItem: PackingItem = {
+      id: `pack-${Date.now()}-${randomSuffix}`,
+      cityId: activeCity.id,
+      label,
+      done: false,
+      author: session?.user.email ?? '我',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setCityState((current) => ({ ...current, packing: [newItem, ...current.packing] }));
+    setPackingDraft('');
+    setStorageMessage('打包清单已添加一项');
+  }
+
+  function togglePackingItem(itemId: string) {
+    const now = new Date().toISOString();
+
+    setCityState((current) => ({
+      ...current,
+      packing: current.packing.map((item) =>
+        item.id === itemId ? { ...item, done: !item.done, updatedAt: now } : item,
+      ),
+    }));
+  }
+
+  function deletePackingItem(itemId: string) {
+    setCityState((current) => ({
+      ...current,
+      packing: current.packing.filter((item) => item.id !== itemId),
+    }));
   }
 
   function handlePrepareInspirationLink() {
@@ -824,7 +923,7 @@ function App() {
     try {
       const remoteCity = await joinCityByInvite(code);
       setCityState((current) => ({
-        version: 3,
+        version: 5,
         activeCityId: remoteCity.city.id,
         cities: [
           remoteCity.city,
@@ -834,6 +933,7 @@ function App() {
           ...remoteCity.entries,
           ...current.entries.filter((entry) => entry.cityId !== remoteCity.city.id),
         ],
+        packing: current.packing,
       }));
       setInviteCode('');
       setCodexExport(null);
@@ -845,6 +945,105 @@ function App() {
     } finally {
       setIsRemoteBusy(false);
     }
+  }
+
+  function renderEntryCard(entry: CityEntry) {
+    const canDeleteEntry = isDeletableEntryKind(entry.kind);
+
+    return (
+      <View key={entry.id} style={styles.entryCard}>
+        <View style={styles.entryTopRow}>
+          <View style={styles.entryTagGroup}>
+            <View style={styles.entryTag}>
+              <Text style={styles.entryTagText}>{entry.tag}</Text>
+            </View>
+            {typeof entry.amount === 'number' ? (
+              <View style={styles.entryAmountPill}>
+                <Text style={styles.entryAmountText}>{formatAmount(entry.amount)}</Text>
+              </View>
+            ) : null}
+          </View>
+          <View
+            style={[
+              styles.syncBadge,
+              entry.syncStatus === 'synced' && styles.syncBadgeSynced,
+              entry.syncStatus === 'error' && styles.syncBadgeError,
+            ]}
+          >
+            <Text
+              style={[
+                styles.syncBadgeText,
+                entry.syncStatus === 'synced' && styles.syncBadgeTextSynced,
+                entry.syncStatus === 'error' && styles.syncBadgeTextError,
+              ]}
+            >
+              {syncLabels[entry.syncStatus]}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.entryTitle}>{entry.title}</Text>
+        <Text style={styles.entryNote}>{entry.note}</Text>
+        {entry.photos && entry.photos.length > 0 ? (
+          <View style={styles.photoThumbRow}>
+            {entry.photos.map((uri) => (
+              <Image key={uri} source={{ uri }} style={styles.photoThumb} />
+            ))}
+          </View>
+        ) : null}
+        {entry.sourceUrl ? (
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => openEntryLink(entry.sourceUrl!)}
+            style={({ pressed }) => [styles.sourceLink, pressed && styles.sourceLinkPressed]}
+          >
+            <Text style={styles.sourceLinkLabel}>来源</Text>
+            <Text style={styles.sourceLinkText} numberOfLines={1}>
+              {getLinkSourceName(entry.sourceUrl)} · 打开链接
+            </Text>
+          </Pressable>
+        ) : null}
+        {entry.aiSummary ? (
+          <View style={styles.aiSummaryBox}>
+            <Text style={styles.aiSummaryLabel}>整理备注</Text>
+            <Text style={styles.aiSummaryText}>{entry.aiSummary}</Text>
+          </View>
+        ) : null}
+        <View style={styles.entryBottomRow}>
+          <Text style={styles.entryAuthor}>由 {entry.author} 添加</Text>
+          <View style={styles.entryMetaActions}>
+            <Text style={styles.entryMeta}>{entry.meta}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`编辑${kindLabels[entry.kind]}`}
+              disabled={isRemoteBusy}
+              onPress={() => startEditEntry(entry)}
+              style={({ pressed }) => [
+                styles.editEntryButton,
+                pressed && styles.secondaryButtonPressed,
+                isRemoteBusy && styles.buttonDisabled,
+              ]}
+            >
+              <Text style={styles.editEntryText}>编辑</Text>
+            </Pressable>
+            {canDeleteEntry ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`删除${kindLabels[entry.kind]}`}
+                disabled={isRemoteBusy}
+                onPress={() => confirmDeleteEntry(entry)}
+                style={({ pressed }) => [
+                  styles.deleteEntryButton,
+                  pressed && styles.deleteEntryButtonPressed,
+                  isRemoteBusy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.deleteEntryText}>删除</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    );
   }
 
   if (!isHydrated) {
@@ -1037,6 +1236,18 @@ function App() {
           ) : null}
         </View>
 
+        <BudgetPanel summary={budgetSummary} />
+
+        <PackingPanel
+          items={packingForCity}
+          progress={packingProgress}
+          draft={packingDraft}
+          onDraftChange={setPackingDraft}
+          onAdd={addPackingItem}
+          onToggle={togglePackingItem}
+          onDelete={deletePackingItem}
+        />
+
         <View style={styles.guidePanel}>
           <Text style={styles.sectionLabel}>怎么放内容</Text>
           <Text style={styles.guideText}>
@@ -1195,6 +1406,30 @@ function App() {
             placeholderTextColor="#8a94a6"
             style={styles.input}
           />
+          {activeTab === 'plan' ? (
+            <>
+              <View style={styles.inputLabelRow}>
+                <Text style={styles.inputLabel}>日期</Text>
+                <Text style={styles.inputMeta}>可不填 · 按天排成时间线</Text>
+              </View>
+              <TextInput
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={draftDate}
+                onChangeText={setDraftDate}
+                placeholder="如 2026-06-22"
+                placeholderTextColor="#8a94a6"
+                style={[styles.input, styles.linkInput]}
+              />
+              {draftDate.trim() ? (
+                <Text style={styles.planDatePreview}>
+                  {normalizePlanDate(draftDate)
+                    ? `将排到 ${formatPlanDateLabel(normalizePlanDate(draftDate))}`
+                    : '日期格式认不出，试试 2026-06-22'}
+                </Text>
+              ) : null}
+            </>
+          ) : null}
           {activeTab === 'idea' || activeTab === 'guide' ? (
             <>
               <View style={styles.inputLabelRow}>
@@ -1248,6 +1483,25 @@ function App() {
             placeholderTextColor="#8a94a6"
             multiline
             style={[styles.input, styles.noteInput]}
+          />
+          {activeTab === 'memory' ? (
+            <Text style={styles.photoHint}>
+              📷 照片：安装 expo-image-picker 后即可从相册添加（见 README 的 Photos 步骤）。
+            </Text>
+          ) : null}
+          <View style={styles.inputLabelRow}>
+            <Text style={styles.inputLabel}>花费</Text>
+            <Text style={styles.inputMeta}>可不填 · 计入预算汇总</Text>
+          </View>
+          <TextInput
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="decimal-pad"
+            value={draftAmount}
+            onChangeText={setDraftAmount}
+            placeholder="如 380，单位元"
+            placeholderTextColor="#8a94a6"
+            style={[styles.input, styles.linkInput]}
           />
           <View style={styles.tagRow}>
             {tags.map((tag) => {
@@ -1368,90 +1622,25 @@ function App() {
               </Pressable>
             </View>
           ) : null}
-          {visibleEntries.map((entry) => {
-            const canDeleteEntry = isDeletableEntryKind(entry.kind);
-
-            return (
-              <View key={entry.id} style={styles.entryCard}>
-                <View style={styles.entryTopRow}>
-                  <View style={styles.entryTag}>
-                    <Text style={styles.entryTagText}>{entry.tag}</Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.syncBadge,
-                      entry.syncStatus === 'synced' && styles.syncBadgeSynced,
-                      entry.syncStatus === 'error' && styles.syncBadgeError,
-                    ]}
-                  >
-                    <Text
+          {activeTab === 'plan' && visibleEntries.length > 0
+            ? planGroups.map((group) => (
+                <View key={group.key} style={styles.planDayGroup}>
+                  <View style={styles.planDayHeader}>
+                    <View
                       style={[
-                        styles.syncBadgeText,
-                        entry.syncStatus === 'synced' && styles.syncBadgeTextSynced,
-                        entry.syncStatus === 'error' && styles.syncBadgeTextError,
+                        styles.planDayBadge,
+                        group.date === null && styles.planDayBadgeMuted,
                       ]}
                     >
-                      {syncLabels[entry.syncStatus]}
-                    </Text>
+                      <Text style={styles.planDayBadgeText}>{group.dayLabel}</Text>
+                    </View>
+                    <Text style={styles.planDayDate}>{group.dateLabel}</Text>
+                    <Text style={styles.planDayCount}>{group.entries.length} 项</Text>
                   </View>
+                  {group.entries.map(renderEntryCard)}
                 </View>
-                <Text style={styles.entryTitle}>{entry.title}</Text>
-                <Text style={styles.entryNote}>{entry.note}</Text>
-                {entry.sourceUrl ? (
-                  <Pressable
-                    accessibilityRole="link"
-                    onPress={() => openEntryLink(entry.sourceUrl!)}
-                    style={({ pressed }) => [styles.sourceLink, pressed && styles.sourceLinkPressed]}
-                  >
-                    <Text style={styles.sourceLinkLabel}>来源</Text>
-                    <Text style={styles.sourceLinkText} numberOfLines={1}>
-                      {getLinkSourceName(entry.sourceUrl)} · 打开链接
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {entry.aiSummary ? (
-                  <View style={styles.aiSummaryBox}>
-                    <Text style={styles.aiSummaryLabel}>整理备注</Text>
-                    <Text style={styles.aiSummaryText}>{entry.aiSummary}</Text>
-                  </View>
-                ) : null}
-                <View style={styles.entryBottomRow}>
-                  <Text style={styles.entryAuthor}>由 {entry.author} 添加</Text>
-                  <View style={styles.entryMetaActions}>
-                    <Text style={styles.entryMeta}>{entry.meta}</Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`编辑${kindLabels[entry.kind]}`}
-                      disabled={isRemoteBusy}
-                      onPress={() => startEditEntry(entry)}
-                      style={({ pressed }) => [
-                        styles.editEntryButton,
-                        pressed && styles.secondaryButtonPressed,
-                        isRemoteBusy && styles.buttonDisabled,
-                      ]}
-                    >
-                      <Text style={styles.editEntryText}>编辑</Text>
-                    </Pressable>
-                    {canDeleteEntry ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`删除${kindLabels[entry.kind]}`}
-                        disabled={isRemoteBusy}
-                        onPress={() => confirmDeleteEntry(entry)}
-                        style={({ pressed }) => [
-                          styles.deleteEntryButton,
-                          pressed && styles.deleteEntryButtonPressed,
-                          isRemoteBusy && styles.buttonDisabled,
-                        ]}
-                      >
-                        <Text style={styles.deleteEntryText}>删除</Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                </View>
-              </View>
-            );
-          })}
+              ))
+            : visibleEntries.map(renderEntryCard)}
         </View>
       </ScrollView>
       </KeyboardAvoidingView>

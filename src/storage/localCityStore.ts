@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { defaultLocalState } from '../data/seed';
-import { CityEntry, CitySpace, EntryKind, LocalCityState } from '../types';
+import { CityEntry, CitySpace, EntryKind, LocalCityState, PackingItem } from '../types';
 
 const LOCAL_STATE_KEY = 'tripmates:v3:city-library-state';
 
@@ -46,16 +46,49 @@ function migrateLocalCityState(parsed: Partial<LocalCityState>): LocalCityState 
     .map((entry) => normalizeEntry(entry))
     .filter((entry): entry is CityEntry => entry !== null && cityIds.has(entry.cityId));
 
+  // Packing was added later, so older saved states won't have the array at all.
+  const packing = Array.isArray(parsed.packing)
+    ? parsed.packing
+        .map((item) => normalizePackingItem(item))
+        .filter((item): item is PackingItem => item !== null && cityIds.has(item.cityId))
+    : [];
+
   const activeCityId =
     typeof parsed.activeCityId === 'string' && cityIds.has(parsed.activeCityId)
       ? parsed.activeCityId
       : cities[0].id;
 
   return {
-    version: 3,
+    version: 5,
     activeCityId,
     cities,
     entries,
+    packing,
+  };
+}
+
+function normalizePackingItem(raw: unknown): PackingItem | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.cityId !== 'string') {
+    return null;
+  }
+
+  const label = asString(raw.label, '');
+
+  if (!label) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  const createdAt = asString(raw.createdAt, now);
+
+  return {
+    id: raw.id,
+    cityId: raw.cityId,
+    label,
+    done: raw.done === true,
+    author: asString(raw.author, '我'),
+    createdAt,
+    updatedAt: asString(raw.updatedAt, createdAt),
   };
 }
 
@@ -102,6 +135,14 @@ function normalizeEntry(raw: unknown): CityEntry | null {
     note: asString(raw.note, ''),
     sourceUrl: typeof raw.sourceUrl === 'string' ? raw.sourceUrl : undefined,
     aiSummary: typeof raw.aiSummary === 'string' ? raw.aiSummary : undefined,
+    date: typeof raw.date === 'string' && raw.date.length > 0 ? raw.date : undefined,
+    amount:
+      typeof raw.amount === 'number' && Number.isFinite(raw.amount) && raw.amount >= 0
+        ? raw.amount
+        : undefined,
+    photos: Array.isArray(raw.photos)
+      ? raw.photos.filter((uri): uri is string => typeof uri === 'string' && uri.length > 0)
+      : undefined,
     tag: asString(raw.tag, '景点'),
     author: asString(raw.author, '我'),
     meta: asString(raw.meta, ''),

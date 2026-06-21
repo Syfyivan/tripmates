@@ -1,4 +1,4 @@
-import { EntryKind, CityEntry, CitySpace } from '../types';
+import { EntryKind, CityEntry, CitySpace, PackingItem } from '../types';
 import { tabs, kindLabels } from '../constants';
 
 export function getComposerTitle(activeTab: EntryKind) {
@@ -329,5 +329,196 @@ export function clipText(value: string, maxLength: number) {
   }
 
   return `${normalized.slice(0, maxLength)}...`;
+}
+
+// --- Itinerary date helpers -------------------------------------------------
+
+const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+// Parse a loosely typed date string (2026-06-22, 2026/6/22, 20260622) into a
+// canonical YYYY-MM-DD, or '' when it is not a real calendar date.
+export function normalizePlanDate(rawValue: string) {
+  const raw = rawValue.trim();
+
+  if (!raw) {
+    return '';
+  }
+
+  const dashed = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  const compact = raw.match(/^(\d{4})(\d{2})(\d{2})$/);
+  const parts = dashed ?? compact;
+
+  if (!parts) {
+    return '';
+  }
+
+  const [, year, month, day] = parts;
+  const y = Number(year);
+  const m = Number(month);
+  const d = Number(day);
+  const probe = new Date(y, m - 1, d);
+
+  // Reject impossible dates like 2026-02-31, which Date would silently roll over.
+  if (probe.getFullYear() !== y || probe.getMonth() !== m - 1 || probe.getDate() !== d) {
+    return '';
+  }
+
+  return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+
+function parsePlanDate(date: string) {
+  const match = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+
+  if (!match) {
+    return null;
+  }
+
+  const [, year, month, day] = match;
+
+  return new Date(Number(year), Number(month) - 1, Number(day));
+}
+
+export function formatPlanDateLabel(date: string) {
+  const parsed = parsePlanDate(date);
+
+  if (!parsed) {
+    return date;
+  }
+
+  return `${parsed.getMonth() + 1}月${parsed.getDate()}日 ${WEEKDAY_LABELS[parsed.getDay()]}`;
+}
+
+export type PlanDayGroup = {
+  key: string;
+  date: string | null;
+  dateLabel: string;
+  dayLabel: string;
+  entries: CityEntry[];
+};
+
+// Group itinerary entries into ordered day buckets: dated entries first in
+// chronological order (labelled Day 1, Day 2, ... from the earliest scheduled
+// day), then any not-yet-scheduled entries in a trailing bucket.
+export function groupPlanEntriesByDate(entries: CityEntry[]): PlanDayGroup[] {
+  const dated = new Map<string, CityEntry[]>();
+  const undated: CityEntry[] = [];
+
+  for (const entry of entries) {
+    const date = entry.date ? normalizePlanDate(entry.date) : '';
+
+    if (date) {
+      const bucket = dated.get(date) ?? [];
+      bucket.push(entry);
+      dated.set(date, bucket);
+    } else {
+      undated.push(entry);
+    }
+  }
+
+  const groups: PlanDayGroup[] = Array.from(dated.keys())
+    .sort()
+    .map((date, index) => ({
+      key: date,
+      date,
+      dateLabel: formatPlanDateLabel(date),
+      dayLabel: `Day ${index + 1}`,
+      entries: dated.get(date) ?? [],
+    }));
+
+  if (undated.length > 0) {
+    groups.push({
+      key: 'undated',
+      date: null,
+      dateLabel: '还没排到具体某天',
+      dayLabel: '未排期',
+      entries: undated,
+    });
+  }
+
+  return groups;
+}
+
+// --- Budget helpers ---------------------------------------------------------
+
+// Parse a loosely typed amount ("￥1,200", "1200.5 元", "300") into a
+// non-negative number of CNY, or null when it is not a usable number.
+export function normalizeAmountInput(rawValue: string) {
+  const cleaned = rawValue.replace(/[^\d.]/g, '');
+
+  if (!cleaned) {
+    return null;
+  }
+
+  const amount = Number(cleaned);
+
+  if (!Number.isFinite(amount) || amount < 0) {
+    return null;
+  }
+
+  // Keep at most two decimal places so the stored value matches what is shown.
+  return Math.round(amount * 100) / 100;
+}
+
+export function formatAmount(amount: number) {
+  const rounded = Math.round(amount * 100) / 100;
+  const text = Number.isInteger(rounded)
+    ? rounded.toLocaleString('zh-CN')
+    : rounded.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  return `¥${text}`;
+}
+
+export type CityBudgetSummary = {
+  total: number;
+  entryCount: number;
+  perPerson: number | null;
+  byTag: Array<{ tag: string; amount: number }>;
+};
+
+// Sum every entry that carries a cost for the city, split it across the city's
+// members (for a quick AA estimate), and break the total down by tag.
+export function summarizeCityBudget(entries: CityEntry[], memberCount: number): CityBudgetSummary {
+  const priced = entries.filter(
+    (entry) => typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount > 0,
+  );
+  const total = priced.reduce((sum, entry) => sum + (entry.amount ?? 0), 0);
+
+  const tagTotals = new Map<string, number>();
+  for (const entry of priced) {
+    tagTotals.set(entry.tag, (tagTotals.get(entry.tag) ?? 0) + (entry.amount ?? 0));
+  }
+
+  const byTag = Array.from(tagTotals.entries())
+    .map(([tag, amount]) => ({ tag, amount }))
+    .sort((first, second) => second.amount - first.amount);
+
+  return {
+    total,
+    entryCount: priced.length,
+    perPerson: memberCount > 0 ? total / memberCount : null,
+    byTag,
+  };
+}
+
+// --- Packing helpers --------------------------------------------------------
+
+export function getPackingProgress(items: PackingItem[]) {
+  const total = items.length;
+  const done = items.filter((item) => item.done).length;
+  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+
+  return { done, total, percent };
+}
+
+// Unchecked items first (still to pack), then checked, each newest-first so a
+// freshly added item shows at the top of its group.
+export function sortPackingItems(items: PackingItem[]) {
+  return [...items].sort((first, second) => {
+    if (first.done !== second.done) {
+      return first.done ? 1 : -1;
+    }
+
+    return Date.parse(second.createdAt) - Date.parse(first.createdAt);
+  });
 }
 

@@ -1,9 +1,10 @@
-import { ActivityIndicator, Modal, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, Text, TextInput, View } from 'react-native';
 
-import { CityEntry } from '../types';
+import { CityEntry, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
 import { kindLabels, appCapabilityVersion, updateSuccessSignal } from '../constants';
-import { clipText } from '../lib/helpers';
+import { clipText, formatAmount } from '../lib/helpers';
+import type { CityBudgetSummary } from '../lib/helpers';
 import { getUpdateRuntimeLabel } from '../lib/updates';
 import { styles } from './styles';
 
@@ -193,6 +194,120 @@ export function ItineraryGeneratorPanel({
       >
         <Text style={styles.primaryButtonText}>按攻略生成行程</Text>
       </Pressable>
+    </View>
+  );
+}
+
+export function BudgetPanel({ summary }: { summary: CityBudgetSummary }) {
+  if (summary.entryCount === 0) {
+    return null;
+  }
+
+  return (
+    <View style={styles.budgetPanel}>
+      <View style={styles.budgetHeader}>
+        <Text style={styles.sectionLabel}>预算 · 已记花费</Text>
+        <Text style={styles.budgetCount}>{summary.entryCount} 笔</Text>
+      </View>
+      <View style={styles.budgetTotals}>
+        <View>
+          <Text style={styles.budgetTotalValue}>{formatAmount(summary.total)}</Text>
+          <Text style={styles.budgetTotalLabel}>总花费</Text>
+        </View>
+        {summary.perPerson !== null ? (
+          <View style={styles.budgetPerPerson}>
+            <Text style={styles.budgetTotalValue}>{formatAmount(summary.perPerson)}</Text>
+            <Text style={styles.budgetTotalLabel}>人均（AA）</Text>
+          </View>
+        ) : null}
+      </View>
+      {summary.byTag.length > 0 ? (
+        <View style={styles.budgetTagRow}>
+          {summary.byTag.map((item) => (
+            <View key={item.tag} style={styles.budgetTagChip}>
+              <Text style={styles.budgetTagText}>{item.tag}</Text>
+              <Text style={styles.budgetTagAmount}>{formatAmount(item.amount)}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function PackingPanel({
+  items,
+  progress,
+  draft,
+  onDraftChange,
+  onAdd,
+  onToggle,
+  onDelete,
+}: {
+  items: PackingItem[];
+  progress: { done: number; total: number; percent: number };
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onAdd: () => void;
+  onToggle: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <View style={styles.packingPanel}>
+      <View style={styles.packingHeader}>
+        <Text style={styles.sectionLabel}>打包清单</Text>
+        <Text style={styles.packingProgress}>
+          {progress.total > 0 ? `${progress.done}/${progress.total} 已收拾` : '还没有条目'}
+        </Text>
+      </View>
+      {progress.total > 0 ? (
+        <View style={styles.packingBarTrack}>
+          <View style={[styles.packingBarFill, { width: `${progress.percent}%` }]} />
+        </View>
+      ) : null}
+      <View style={styles.packingInputRow}>
+        <TextInput
+          value={draft}
+          onChangeText={onDraftChange}
+          onSubmitEditing={onAdd}
+          returnKeyType="done"
+          placeholder="要带的东西，比如 充电宝"
+          placeholderTextColor="#8a94a6"
+          style={[styles.input, styles.packingInput]}
+        />
+        <Pressable
+          accessibilityRole="button"
+          onPress={onAdd}
+          style={({ pressed }) => [styles.packingAddButton, pressed && styles.primaryButtonPressed]}
+        >
+          <Text style={styles.primaryButtonText}>加</Text>
+        </Pressable>
+      </View>
+      {items.map((item) => (
+        <View key={item.id} style={styles.packingItem}>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: item.done }}
+            onPress={() => onToggle(item.id)}
+            style={styles.packingCheckRow}
+          >
+            <View style={[styles.packingCheckbox, item.done && styles.packingCheckboxDone]}>
+              {item.done ? <Text style={styles.packingCheckMark}>✓</Text> : null}
+            </View>
+            <Text style={[styles.packingLabel, item.done && styles.packingLabelDone]}>
+              {item.label}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="删除清单项"
+            onPress={() => onDelete(item.id)}
+            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+          >
+            <Text style={styles.packingDeleteText}>删</Text>
+          </Pressable>
+        </View>
+      ))}
     </View>
   );
 }

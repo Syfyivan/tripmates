@@ -22,6 +22,8 @@ type RemoteEntryRow = {
   note: string;
   source_url?: string | null;
   ai_summary?: string | null;
+  plan_date?: string | null;
+  amount?: number | string | null;
   tag: string;
   author_name: string;
   meta: string;
@@ -112,31 +114,7 @@ export async function pushActiveCity(state: LocalCityState, session: Session) {
   }
 
   const entriesForCity = state.entries.filter((entry) => entry.cityId === activeCity.id);
-  const { error: entryError } = await client
-    .from('city_entries')
-    .upsert(
-      entriesForCity.map((entry) =>
-        mapLocalEntryToRemotePayload(entry, activeCity.id, session.user.id, true),
-      ),
-    );
-
-  if (entryError) {
-    if (!isSourceColumnError(entryError)) {
-      throw entryError;
-    }
-
-    const { error: fallbackError } = await client
-      .from('city_entries')
-      .upsert(
-        entriesForCity.map((entry) =>
-          mapLocalEntryToRemotePayload(entry, activeCity.id, session.user.id, false),
-        ),
-      );
-
-    if (fallbackError) {
-      throw fallbackError;
-    }
-  }
+  await upsertCityEntries(entriesForCity, activeCity.id, session.user.id);
 
   return {
     ...state,
@@ -164,9 +142,17 @@ export async function syncActiveCity(state: LocalCityState, session: Session) {
     throw new Error('没有找到当前城市空间。');
   }
 
-  const remoteEntries = await fetchRemoteEntries(activeCity.id, true);
+  const remoteEntries = await fetchRemoteEntries(activeCity.id);
   const remoteById = new Map(remoteEntries.map((entry) => [entry.id, entry]));
   const localForCity = state.entries.filter((entry) => entry.cityId === activeCity.id);
+
+  // Photos live only on-device, so a remote-won entry would otherwise drop them.
+  // Keep them keyed by sync id and re-attach after the merge.
+  const localPhotosByKey = new Map(
+    localForCity
+      .filter((entry) => entry.photos && entry.photos.length > 0)
+      .map((entry) => [entry.remoteId ?? entry.id, entry.photos] as const),
+  );
 
   const merged = new Map<string, CityEntry>();
   const entriesToPush: CityEntry[] = [];
@@ -225,40 +211,20 @@ export async function syncActiveCity(state: LocalCityState, session: Session) {
     // Non-owner member: keep going and sync the shared entries.
   }
 
-  if (entriesToPush.length > 0) {
-    const { error: entryError } = await client
-      .from('city_entries')
-      .upsert(
-        entriesToPush.map((entry) =>
-          mapLocalEntryToRemotePayload(entry, activeCity.id, session.user.id, true),
-        ),
-      );
-
-    if (entryError) {
-      if (!isSourceColumnError(entryError)) {
-        throw entryError;
-      }
-
-      const { error: fallbackError } = await client
-        .from('city_entries')
-        .upsert(
-          entriesToPush.map((entry) =>
-            mapLocalEntryToRemotePayload(entry, activeCity.id, session.user.id, false),
-          ),
-        );
-
-      if (fallbackError) {
-        throw fallbackError;
-      }
-    }
-  }
+  await upsertCityEntries(entriesToPush, activeCity.id, session.user.id);
 
   const syncedEntriesForCity = Array.from(merged.values())
-    .map((entry) => ({
-      ...entry,
-      remoteId: entry.remoteId ?? entry.id,
-      syncStatus: 'synced' as const,
-    }))
+    .map((entry) => {
+      const key = entry.remoteId ?? entry.id;
+      const photos = entry.photos && entry.photos.length > 0 ? entry.photos : localPhotosByKey.get(key);
+
+      return {
+        ...entry,
+        remoteId: key,
+        photos,
+        syncStatus: 'synced' as const,
+      };
+    })
     .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
 
   return {
@@ -345,7 +311,7 @@ async function fetchRemoteCity(cityId: string) {
     throw cityError;
   }
 
-  const entries = await fetchRemoteEntries(cityId, true);
+  const entries = await fetchRemoteEntries(cityId);
 
   return {
     city: mapRemoteCity(city),
@@ -353,25 +319,36 @@ async function fetchRemoteCity(cityId: string) {
   };
 }
 
-async function fetchRemoteEntries(cityId: string, includeSourceFields: boolean): Promise<CityEntry[]> {
+async function fetchRemoteEntries(cityId: string): Promise<CityEntry[]> {
   const client = requireSupabase();
-  const sourceColumns = includeSourceFields ? ',source_url,ai_summary' : '';
-  const { data, error } = await client
-    .from('city_entries')
-    .select(`id,city_id,kind,title,note${sourceColumns},tag,author_name,meta,created_at,updated_at`)
-    .eq('city_id', cityId)
-    .order('created_at', { ascending: false })
-    .returns<RemoteEntryRow[]>();
+  let lastError: { message?: string; details?: string; hint?: string } | null = null;
 
-  if (error) {
-    if (includeSourceFields && isSourceColumnError(error)) {
-      return fetchRemoteEntries(cityId, false);
+  for (const included of optionalColumnTiers()) {
+    const { data, error } = await client
+      .from('city_entries')
+      .select(
+        `id,city_id,kind,title,note${selectOptionalColumns(included)},tag,author_name,meta,created_at,updated_at`,
+      )
+      .eq('city_id', cityId)
+      .order('created_at', { ascending: false })
+      .returns<RemoteEntryRow[]>();
+
+    if (!error) {
+      return (data ?? []).map(mapRemoteEntry);
     }
 
-    throw error;
+    lastError = error;
+
+    if (!isMissingColumnError(error, ALL_OPTIONAL_COLUMNS)) {
+      throw error;
+    }
   }
 
-  return (data ?? []).map(mapRemoteEntry);
+  if (lastError) {
+    throw lastError;
+  }
+
+  return [];
 }
 
 function mapRemoteCity(row: RemoteCityRow): CitySpace {
@@ -398,6 +375,8 @@ function mapRemoteEntry(row: RemoteEntryRow): CityEntry {
     note: row.note,
     sourceUrl: row.source_url ?? undefined,
     aiSummary: row.ai_summary ?? undefined,
+    date: row.plan_date ?? undefined,
+    amount: parseRemoteAmount(row.amount),
     tag: row.tag,
     author: row.author_name,
     meta: row.meta,
@@ -407,13 +386,45 @@ function mapRemoteEntry(row: RemoteEntryRow): CityEntry {
   };
 }
 
+// Optional entry columns were added to remote schemas over time, newest first.
+// Older databases may be missing the newer ones, so reads and writes retry with
+// progressively fewer optional groups until the request succeeds. Adding a new
+// optional column is just a new group at the front of this list.
+const OPTIONAL_ENTRY_COLUMN_GROUPS = [
+  { key: 'amount', columns: ['amount'] },
+  { key: 'planDate', columns: ['plan_date'] },
+  { key: 'source', columns: ['source_url', 'ai_summary'] },
+] as const;
+
+type OptionalColumnKey = (typeof OPTIONAL_ENTRY_COLUMN_GROUPS)[number]['key'];
+
+const ALL_OPTIONAL_COLUMNS = OPTIONAL_ENTRY_COLUMN_GROUPS.flatMap((group) => group.columns);
+
+// Tiers widest-first: the full set, then drop the newest group at each step,
+// down to no optional columns at all.
+function optionalColumnTiers(): Set<OptionalColumnKey>[] {
+  const keys = OPTIONAL_ENTRY_COLUMN_GROUPS.map((group) => group.key);
+
+  return keys
+    .map((_, index) => new Set<OptionalColumnKey>(keys.slice(index)))
+    .concat(new Set<OptionalColumnKey>());
+}
+
+function selectOptionalColumns(included: Set<OptionalColumnKey>) {
+  const columns = OPTIONAL_ENTRY_COLUMN_GROUPS.filter((group) => included.has(group.key)).flatMap(
+    (group) => group.columns,
+  );
+
+  return columns.length > 0 ? `,${columns.join(',')}` : '';
+}
+
 function mapLocalEntryToRemotePayload(
   entry: CityEntry,
   cityId: string,
   userId: string,
-  includeSourceFields: boolean,
+  included: Set<OptionalColumnKey>,
 ) {
-  const payload = {
+  const payload: Record<string, unknown> = {
     id: entry.remoteId ?? entry.id,
     city_id: cityId,
     kind: entry.kind,
@@ -427,21 +438,70 @@ function mapLocalEntryToRemotePayload(
     updated_at: entry.updatedAt,
   };
 
-  if (!includeSourceFields) {
-    return payload;
+  if (included.has('source')) {
+    payload.source_url = entry.sourceUrl ?? null;
+    payload.ai_summary = entry.aiSummary ?? null;
   }
 
-  return {
-    ...payload,
-    source_url: entry.sourceUrl ?? null,
-    ai_summary: entry.aiSummary ?? null,
-  };
+  if (included.has('planDate')) {
+    payload.plan_date = entry.date ?? null;
+  }
+
+  if (included.has('amount')) {
+    payload.amount = entry.amount ?? null;
+  }
+
+  return payload;
 }
 
-function isSourceColumnError(error: { message?: string; details?: string; hint?: string }) {
+// Upsert entries, retrying with fewer optional columns whenever the database is
+// missing one. Any non-schema error surfaces immediately.
+async function upsertCityEntries(entries: CityEntry[], cityId: string, userId: string) {
+  if (entries.length === 0) {
+    return;
+  }
+
+  const client = requireSupabase();
+  let lastError: { message?: string; details?: string; hint?: string } | null = null;
+
+  for (const included of optionalColumnTiers()) {
+    const { error } = await client
+      .from('city_entries')
+      .upsert(entries.map((entry) => mapLocalEntryToRemotePayload(entry, cityId, userId, included)));
+
+    if (!error) {
+      return;
+    }
+
+    lastError = error;
+
+    if (!isMissingColumnError(error, ALL_OPTIONAL_COLUMNS)) {
+      throw error;
+    }
+  }
+
+  if (lastError) {
+    throw lastError;
+  }
+}
+
+function parseRemoteAmount(value: number | string | null | undefined) {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+
+  const amount = typeof value === 'number' ? value : Number(value);
+
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
+}
+
+function isMissingColumnError(
+  error: { message?: string; details?: string; hint?: string },
+  names: string[],
+) {
   const text = `${error.message ?? ''} ${error.details ?? ''} ${error.hint ?? ''}`.toLowerCase();
 
-  return text.includes('source_url') || text.includes('ai_summary') || text.includes('schema cache');
+  return names.some((name) => text.includes(name)) || text.includes('schema cache');
 }
 
 function isCodexExportSchemaError(error: { message?: string; details?: string; hint?: string }) {

@@ -36,6 +36,8 @@ create table if not exists public.city_entries (
   note text not null,
   source_url text,
   ai_summary text,
+  plan_date text,
+  amount numeric,
   tag text not null,
   author_name text not null,
   author_user_id uuid references auth.users(id) on delete set null,

@@ -8,6 +8,14 @@ export type CityEntry = {
   note: string;
   sourceUrl?: string;
   aiSummary?: string;
+  // Calendar date for itinerary (plan) entries, stored as YYYY-MM-DD. Empty for
+  // other kinds or for plan entries not yet scheduled to a specific day.
+  date?: string;
+  // Optional cost in CNY for any entry; feeds the city budget summary.
+  amount?: number;
+  // Local photo URIs (mainly for memory entries). On-device only for now — not
+  // sent to Supabase, and preserved locally across syncs.
+  photos?: string[];
   tag: string;
   author: string;
   meta: string;
@@ -15,6 +23,16 @@ export type CityEntry = {
   updatedAt: string;
   remoteId?: string;
   syncStatus: 'local' | 'synced' | 'error';
+};
+
+export type PackingItem = {
+  id: string;
+  cityId: string;
+  label: string;
+  done: boolean;
+  author: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type CitySpace = {
@@ -30,8 +48,10 @@ export type CitySpace = {
 };
 
 export type LocalCityState = {
-  version: 3;
+  version: 5;
   activeCityId: string;
   cities: CitySpace[];
   entries: CityEntry[];
+  // Per-city packing checklists. Local-first; not yet synced to Supabase.
+  packing: PackingItem[];
 };
