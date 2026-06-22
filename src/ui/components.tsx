@@ -231,6 +231,34 @@ export function BudgetPanel({ summary }: { summary: CityBudgetSummary }) {
           ))}
         </View>
       ) : null}
+      {summary.transfers.length > 0 ? (
+        <View style={styles.settleSection}>
+          <Text style={styles.settleLabel}>谁付了多少</Text>
+          {summary.people.map((person) => (
+            <View key={person.name} style={styles.settleRow}>
+              <Text style={styles.settleName} numberOfLines={1}>
+                {person.name}
+              </Text>
+              <Text style={styles.settlePaid}>已付 {formatAmount(person.paid)}</Text>
+              <Text
+                style={[
+                  styles.settleBalance,
+                  person.balance < 0 ? styles.settleBalanceNeg : styles.settleBalancePos,
+                ]}
+              >
+                {person.balance >= 0 ? '应收 ' : '应补 '}
+                {formatAmount(Math.abs(person.balance))}
+              </Text>
+            </View>
+          ))}
+          <Text style={styles.settleLabel}>怎么结清</Text>
+          {summary.transfers.map((transfer, index) => (
+            <Text key={`${transfer.from}-${transfer.to}-${index}`} style={styles.settleTransfer}>
+              {transfer.from} → {transfer.to}　{formatAmount(transfer.amount)}
+            </Text>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

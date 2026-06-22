@@ -96,6 +96,7 @@ function App() {
   const [draftAiSummary, setDraftAiSummary] = useState('');
   const [draftDate, setDraftDate] = useState('');
   const [draftAmount, setDraftAmount] = useState('');
+  const [draftPayer, setDraftPayer] = useState('');
   const [draftLocation, setDraftLocation] = useState('');
   const [draftTag, setDraftTag] = useState(tags[0]);
   const [packingDraft, setPackingDraft] = useState('');
@@ -273,8 +274,8 @@ function App() {
   );
 
   const budgetSummary = useMemo(
-    () => summarizeCityBudget(entriesForCity, activeCity.members.length),
-    [entriesForCity, activeCity.members.length],
+    () => summarizeCityBudget(entriesForCity, activeCity.members),
+    [entriesForCity, activeCity.members],
   );
 
   const packingForCity = useMemo(
@@ -358,6 +359,7 @@ function App() {
     setDraftAiSummary('');
     setDraftDate('');
     setDraftAmount('');
+    setDraftPayer('');
     setDraftLocation('');
     setDraftTag(tags[0]);
     setEditingEntryId(null);
@@ -372,6 +374,7 @@ function App() {
     setDraftAiSummary(entry.aiSummary ?? '');
     setDraftDate(entry.date ?? '');
     setDraftAmount(typeof entry.amount === 'number' ? String(entry.amount) : '');
+    setDraftPayer(entry.payer ?? '');
     setDraftLocation(entry.location ?? '');
     setDraftTag(entry.tag);
     setStorageMessage(`正在编辑${kindLabels[entry.kind]}，改完点保存`);
@@ -419,6 +422,8 @@ function App() {
     }
 
     const location = draftLocation.trim() || undefined;
+    // Payer only matters for priced entries; drop it otherwise to avoid noise.
+    const payer = amount !== null && draftPayer.trim() ? draftPayer.trim() : undefined;
 
     const now = new Date().toISOString();
 
@@ -436,6 +441,7 @@ function App() {
                 aiSummary: draftAiSummary || undefined,
                 date: planDate || undefined,
                 amount: amount ?? undefined,
+                payer,
                 location,
                 tag: draftTag,
                 meta: '已编辑',
@@ -465,6 +471,7 @@ function App() {
           aiSummary: draftAiSummary || undefined,
           date: planDate || undefined,
           amount: amount ?? undefined,
+          payer,
           location,
           tag: draftTag,
           author: session?.user.email ?? '我',
@@ -984,7 +991,10 @@ function App() {
             </View>
             {typeof entry.amount === 'number' ? (
               <View style={styles.entryAmountPill}>
-                <Text style={styles.entryAmountText}>{formatAmount(entry.amount)}</Text>
+                <Text style={styles.entryAmountText}>
+                  {formatAmount(entry.amount)}
+                  {entry.payer ? ` · ${entry.payer}` : ''}
+                </Text>
               </View>
             ) : null}
           </View>
@@ -1550,6 +1560,31 @@ function App() {
             placeholderTextColor="#8a94a6"
             style={[styles.input, styles.linkInput]}
           />
+          {draftAmount.trim() && activeCity.members.length > 0 ? (
+            <>
+              <View style={styles.inputLabelRow}>
+                <Text style={styles.inputLabel}>谁付的</Text>
+                <Text style={styles.inputMeta}>不选则默认记录人</Text>
+              </View>
+              <View style={styles.tagRow}>
+                {activeCity.members.map((member) => {
+                  const isActive = draftPayer === member;
+
+                  return (
+                    <Pressable
+                      key={member}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isActive }}
+                      onPress={() => setDraftPayer(isActive ? '' : member)}
+                      style={[styles.tagChip, isActive && styles.tagChipActive]}
+                    >
+                      <Text style={[styles.tagText, isActive && styles.tagTextActive]}>{member}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
           <View style={styles.inputLabelRow}>
             <Text style={styles.inputLabel}>地点</Text>
             <Text style={styles.inputMeta}>可不填 · 地名或坐标，可一键导航</Text>

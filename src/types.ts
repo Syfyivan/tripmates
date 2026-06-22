@@ -13,6 +13,9 @@ export type CityEntry = {
   date?: string;
   // Optional cost in CNY for any entry; feeds the city budget summary.
   amount?: number;
+  // Who actually paid (a city member name). Defaults to the author when unset;
+  // used for the AA settle-up.
+  payer?: string;
   // Local photo URIs (mainly for memory entries). On-device only for now — not
   // sent to Supabase, and preserved locally across syncs.
   photos?: string[];

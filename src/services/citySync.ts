@@ -25,6 +25,7 @@ type RemoteEntryRow = {
   plan_date?: string | null;
   amount?: number | string | null;
   location?: string | null;
+  payer_name?: string | null;
   tag: string;
   author_name: string;
   meta: string;
@@ -379,6 +380,7 @@ function mapRemoteEntry(row: RemoteEntryRow): CityEntry {
     date: row.plan_date ?? undefined,
     amount: parseRemoteAmount(row.amount),
     location: row.location ?? undefined,
+    payer: row.payer_name ?? undefined,
     tag: row.tag,
     author: row.author_name,
     meta: row.meta,
@@ -393,6 +395,7 @@ function mapRemoteEntry(row: RemoteEntryRow): CityEntry {
 // progressively fewer optional groups until the request succeeds. Adding a new
 // optional column is just a new group at the front of this list.
 const OPTIONAL_ENTRY_COLUMN_GROUPS = [
+  { key: 'payer', columns: ['payer_name'] },
   { key: 'location', columns: ['location'] },
   { key: 'amount', columns: ['amount'] },
   { key: 'planDate', columns: ['plan_date'] },
@@ -456,6 +459,10 @@ function mapLocalEntryToRemotePayload(
 
   if (included.has('location')) {
     payload.location = entry.location ?? null;
+  }
+
+  if (included.has('payer')) {
+    payload.payer_name = entry.payer ?? null;
   }
 
   return payload;

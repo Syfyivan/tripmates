@@ -13,7 +13,7 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Guide entries can store a Feishu/Lark document link as their source.
 - Itinerary entries can be generated from the current city's guide board and linked guide documents.
 - Itinerary entries can carry a calendar date and the itinerary board renders them as a day-by-day timeline (Day 1, Day 2, ...), with unscheduled items grouped at the end.
-- Any entry can record a cost; the city shows a budget summary with the total, a per-member split, and a per-tag breakdown.
+- Any entry can record a cost (and who paid); the city shows a budget summary with the total, a per-tag breakdown, and an AA settle-up — how much each person paid, their balance, and who should transfer what to square up.
 - Each city has a packing checklist with add, check-off progress, and delete (kept on-device for now; not yet synced).
 - Memory entries can hold photos: the data model, on-device storage, sync-preservation, and thumbnail rendering are in place; picking from the album turns on after a one-step install (see "Photos" below).
 - Any entry can record a place (a name or `lat,lng`); the card shows a "在地图打开" button that launches the system maps app. An embedded map view is a follow-up (see "Maps" below).
@@ -110,6 +110,13 @@ And for per-entry places so the maps link syncs between members:
 ```sql
 alter table public.city_entries
 add column if not exists location text;
+```
+
+And for the expense payer so the AA settle-up matches across members:
+
+```sql
+alter table public.city_entries
+add column if not exists payer_name text;
 ```
 
 ## Photos (one-step activation)

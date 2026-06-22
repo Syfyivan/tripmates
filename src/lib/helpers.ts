@@ -468,35 +468,99 @@ export function formatAmount(amount: number) {
   return `¥${text}`;
 }
 
+export type BudgetPerson = { name: string; paid: number; balance: number };
+export type BudgetTransfer = { from: string; to: string; amount: number };
+
 export type CityBudgetSummary = {
   total: number;
   entryCount: number;
   perPerson: number | null;
   byTag: Array<{ tag: string; amount: number }>;
+  people: BudgetPerson[];
+  transfers: BudgetTransfer[];
 };
 
-// Sum every entry that carries a cost for the city, split it across the city's
-// members (for a quick AA estimate), and break the total down by tag.
-export function summarizeCityBudget(entries: CityEntry[], memberCount: number): CityBudgetSummary {
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+// Greedy minimal-ish settlement: repeatedly send the largest debt to the
+// largest credit until everyone is square.
+function settleBalances(people: BudgetPerson[]): BudgetTransfer[] {
+  const creditors = people
+    .filter((person) => person.balance > 0.01)
+    .map((person) => ({ name: person.name, amount: person.balance }))
+    .sort((first, second) => second.amount - first.amount);
+  const debtors = people
+    .filter((person) => person.balance < -0.01)
+    .map((person) => ({ name: person.name, amount: -person.balance }))
+    .sort((first, second) => second.amount - first.amount);
+
+  const transfers: BudgetTransfer[] = [];
+  let debtorIndex = 0;
+  let creditorIndex = 0;
+
+  while (debtorIndex < debtors.length && creditorIndex < creditors.length) {
+    const debtor = debtors[debtorIndex];
+    const creditor = creditors[creditorIndex];
+    const amount = round2(Math.min(debtor.amount, creditor.amount));
+
+    if (amount > 0) {
+      transfers.push({ from: debtor.name, to: creditor.name, amount });
+    }
+
+    debtor.amount -= amount;
+    creditor.amount -= amount;
+
+    if (debtor.amount <= 0.01) {
+      debtorIndex += 1;
+    }
+
+    if (creditor.amount <= 0.01) {
+      creditorIndex += 1;
+    }
+  }
+
+  return transfers;
+}
+
+// Sum every priced entry, break the total down by tag, and compute an AA
+// settle-up: how much each person paid (payer defaults to the entry author),
+// their balance against an equal share, and who should transfer what to square.
+export function summarizeCityBudget(entries: CityEntry[], members: string[]): CityBudgetSummary {
   const priced = entries.filter(
     (entry) => typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount > 0,
   );
   const total = priced.reduce((sum, entry) => sum + (entry.amount ?? 0), 0);
 
   const tagTotals = new Map<string, number>();
+  const paidByName = new Map<string, number>();
   for (const entry of priced) {
-    tagTotals.set(entry.tag, (tagTotals.get(entry.tag) ?? 0) + (entry.amount ?? 0));
+    const amount = entry.amount ?? 0;
+    tagTotals.set(entry.tag, (tagTotals.get(entry.tag) ?? 0) + amount);
+    const payer = entry.payer || entry.author || '我';
+    paidByName.set(payer, (paidByName.get(payer) ?? 0) + amount);
   }
 
   const byTag = Array.from(tagTotals.entries())
     .map(([tag, amount]) => ({ tag, amount }))
     .sort((first, second) => second.amount - first.amount);
 
+  // Split across everyone in the group plus anyone who paid but isn't listed.
+  const names = Array.from(new Set([...members, ...paidByName.keys()]));
+  const share = names.length > 0 ? total / names.length : 0;
+  const people: BudgetPerson[] = names
+    .map((name) => {
+      const paid = round2(paidByName.get(name) ?? 0);
+      return { name, paid, balance: round2(paid - share) };
+    })
+    .sort((first, second) => second.paid - first.paid);
+
   return {
     total,
     entryCount: priced.length,
-    perPerson: memberCount > 0 ? total / memberCount : null,
+    perPerson: names.length > 0 ? total / names.length : null,
     byTag,
+    people,
+    transfers: priced.length > 0 ? settleBalances(people) : [],
   };
 }
 
@@ -536,7 +600,7 @@ export function buildCityMarkdown({
 }) {
   const lines: string[] = [`# ${city.title}`, '', `${city.dateRange} · ${city.destination}`];
 
-  const budget = summarizeCityBudget(entries, city.members.length);
+  const budget = summarizeCityBudget(entries, city.members);
   if (budget.entryCount > 0) {
     lines.push('', '## 预算', `- 总花费：${formatAmount(budget.total)}`);
     if (budget.perPerson !== null) {
@@ -544,6 +608,18 @@ export function buildCityMarkdown({
     }
     for (const item of budget.byTag) {
       lines.push(`- ${item.tag}：${formatAmount(item.amount)}`);
+    }
+
+    if (budget.transfers.length > 0) {
+      lines.push('', '### 谁付了多少');
+      for (const person of budget.people) {
+        const sign = person.balance >= 0 ? '应收' : '应补';
+        lines.push(`- ${person.name}：已付 ${formatAmount(person.paid)}（${sign} ${formatAmount(Math.abs(person.balance))}）`);
+      }
+      lines.push('', '### 怎么结清');
+      for (const transfer of budget.transfers) {
+        lines.push(`- ${transfer.from} → ${transfer.to}　${formatAmount(transfer.amount)}`);
+      }
     }
   }
 

@@ -1103,6 +1103,51 @@ export const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
+  settleSection: {
+    borderTopColor: '#e2e8f2',
+    borderTopWidth: 1,
+    gap: 8,
+    paddingTop: 12,
+  },
+  settleLabel: {
+    color: '#46506b',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  settleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'space-between',
+  },
+  settleName: {
+    color: '#152033',
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  settlePaid: {
+    color: '#6b7587',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  settleBalance: {
+    fontSize: 12,
+    fontWeight: '800',
+    minWidth: 88,
+    textAlign: 'right',
+  },
+  settleBalancePos: {
+    color: '#27613a',
+  },
+  settleBalanceNeg: {
+    color: '#a23b31',
+  },
+  settleTransfer: {
+    color: '#152033',
+    fontSize: 13,
+    fontWeight: '700',
+  },
   entryAmountPill: {
     backgroundColor: '#eaf3ec',
     borderRadius: 8,
