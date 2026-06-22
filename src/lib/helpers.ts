@@ -390,6 +390,35 @@ export function formatPlanDateLabel(date: string) {
   return `${parsed.getMonth() + 1}月${parsed.getDate()}日 ${WEEKDAY_LABELS[parsed.getDay()]}`;
 }
 
+const toDayNumber = (date: Date) => Math.round(date.getTime() / 86400000);
+
+// Human trip status from the city's real dates: countdown before, day-of-trip
+// during, finished after. Returns null when no usable start date is set.
+export function getTripStatus(city: CitySpace, todayIso: string): string | null {
+  const start = city.startDate ? parsePlanDate(normalizePlanDate(city.startDate)) : null;
+  const today = parsePlanDate(todayIso.slice(0, 10));
+
+  if (!start || !today) {
+    return null;
+  }
+
+  const end = city.endDate ? parsePlanDate(normalizePlanDate(city.endDate)) ?? start : start;
+  const startDay = toDayNumber(start);
+  const endDay = toDayNumber(end);
+  const todayDay = toDayNumber(today);
+
+  if (todayDay < startDay) {
+    const days = startDay - todayDay;
+    return days === 1 ? '明天出发' : `距出发 ${days} 天`;
+  }
+
+  if (todayDay <= endDay) {
+    return `旅行中 · 第 ${todayDay - startDay + 1} 天`;
+  }
+
+  return '旅行已结束';
+}
+
 // Add a number of days to a canonical YYYY-MM-DD date, returning the same format.
 export function addDays(date: string, days: number) {
   const parsed = parsePlanDate(date);

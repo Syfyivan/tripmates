@@ -57,6 +57,10 @@ export type CitySpace = {
   title: string;
   destination: string;
   dateRange: string;
+  // Optional real trip dates (YYYY-MM-DD) used for the countdown / day-of-trip
+  // status and to seed the itinerary generator.
+  startDate?: string;
+  endDate?: string;
   inviteCode: string;
   members: string[];
   createdAt: string;

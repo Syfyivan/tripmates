@@ -44,6 +44,7 @@ import {
   ItineraryGeneratorPanel,
   ExpensePanel,
   PackingPanel,
+  CityEditor,
   Stat,
   MiniStat,
   UsageGuide,
@@ -72,6 +73,7 @@ import {
   getPackingProgress,
   sortPackingItems,
   sortExpenses,
+  getTripStatus,
   buildMapUrl,
   clipText,
   buildCityMarkdown,
@@ -98,6 +100,7 @@ function App() {
   const [draftLocation, setDraftLocation] = useState('');
   const [draftTag, setDraftTag] = useState(tags[0]);
   const [packingDraft, setPackingDraft] = useState('');
+  const [isEditingCity, setIsEditingCity] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
   const [filterTag, setFilterTag] = useState<string | null>(null);
@@ -288,6 +291,8 @@ function App() {
 
   const packingProgress = useMemo(() => getPackingProgress(packingForCity), [packingForCity]);
 
+  const activeTripStatus = getTripStatus(activeCity, new Date().toISOString());
+
   const normalizedDraftUrl = useMemo(
     () => (activeTab === 'idea' || activeTab === 'guide' ? normalizeSourceUrl(draftUrl) : ''),
     [activeTab, draftUrl],
@@ -303,6 +308,7 @@ function App() {
           .filter((expense) => expense.cityId === city.id)
           .reduce((sum, expense) => sum + expense.amount, 0),
         packing: getPackingProgress(cityState.packing.filter((item) => item.cityId === city.id)),
+        tripStatus: getTripStatus(city, new Date().toISOString()),
       })),
     [cityState.entries, cityState.cities, cityState.expenses, cityState.packing],
   );
@@ -314,6 +320,7 @@ function App() {
     }));
     setCodexExport(null);
     setActiveTab('idea');
+    setIsEditingCity(false);
     resetDraft();
     setScreen('detail');
   }
@@ -357,6 +364,35 @@ function App() {
     setActiveTab('idea');
     resetDraft();
     setScreen('detail');
+  }
+
+  function updateCity(input: {
+    title: string;
+    destination: string;
+    startDate: string;
+    endDate: string;
+    members: string[];
+  }) {
+    const now = new Date().toISOString();
+
+    setCityState((current) => ({
+      ...current,
+      cities: current.cities.map((city) =>
+        city.id === activeCity.id
+          ? {
+              ...city,
+              title: input.title.trim() || city.title,
+              destination: input.destination.trim() || '待整理',
+              startDate: normalizePlanDate(input.startDate) || undefined,
+              endDate: normalizePlanDate(input.endDate) || undefined,
+              members: input.members.length > 0 ? input.members : city.members,
+              updatedAt: now,
+            }
+          : city,
+      ),
+    }));
+    setIsEditingCity(false);
+    setStorageMessage('城市设置已更新');
   }
 
   function resetDraft() {
@@ -1187,7 +1223,7 @@ function App() {
           <UsageGuide />
 
           <View style={styles.cityGrid}>
-            {cityCards.map(({ city, counts: cityCounts, latestEntry, expenseTotal, packing }) => (
+            {cityCards.map(({ city, counts: cityCounts, latestEntry, expenseTotal, packing, tripStatus }) => (
               <Pressable
                 key={city.id}
                 accessibilityRole="button"
@@ -1199,7 +1235,10 @@ function App() {
                     <Text style={styles.cityName}>{city.title}</Text>
                     <Text style={styles.cityDestination}>{city.destination}</Text>
                   </View>
-                  <Text style={styles.cityMembers}>{city.members.length} 人</Text>
+                  <View style={styles.cityCardHeaderRight}>
+                    {tripStatus ? <Text style={styles.cityStatusPill}>{tripStatus}</Text> : null}
+                    <Text style={styles.cityMembers}>{city.members.length} 人</Text>
+                  </View>
                 </View>
                 <View style={styles.cityStatsRow}>
                   <MiniStat label="灵感" value={cityCounts.idea} />
@@ -1304,9 +1343,14 @@ function App() {
 
         <View style={styles.cityPanel}>
           <View style={styles.citySummary}>
-            <Text style={styles.cityDate}>
-              {activeCity.dateRange} · {activeCity.destination}
-            </Text>
+            <View style={styles.cityDateRow}>
+              <Text style={styles.cityDate}>
+                {activeCity.dateRange} · {activeCity.destination}
+              </Text>
+              {activeTripStatus ? (
+                <Text style={styles.cityStatusPill}>{activeTripStatus}</Text>
+              ) : null}
+            </View>
             <Text style={styles.cityHeadline}>把这座城市想去的地方、确认过的信息和路上的瞬间放在一起。</Text>
           </View>
           <View style={styles.inviteStrip}>
@@ -1319,16 +1363,22 @@ function App() {
             <Stat label="行程" value={counts.plan} tone="amber" />
             <Stat label="回忆" value={counts.memory} tone="rose" />
           </View>
-          <Pressable
-            accessibilityRole="button"
-            onPress={handleShareCity}
-            style={({ pressed }) => [
-              styles.shareCityButton,
-              pressed && styles.secondaryButtonPressed,
-            ]}
-          >
-            <Text style={styles.secondaryButtonText}>导出 / 分享这座城市</Text>
-          </Pressable>
+          <View style={styles.cityActionRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setIsEditingCity((value) => !value)}
+              style={({ pressed }) => [styles.cityActionButton, pressed && styles.secondaryButtonPressed]}
+            >
+              <Text style={styles.secondaryButtonText}>{isEditingCity ? '收起设置' : '城市设置'}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleShareCity}
+              style={({ pressed }) => [styles.cityActionButton, pressed && styles.secondaryButtonPressed]}
+            >
+              <Text style={styles.secondaryButtonText}>导出 / 分享</Text>
+            </Pressable>
+          </View>
           {cityState.cities.length > 1 ? (
             <Pressable
               accessibilityRole="button"
@@ -1342,6 +1392,10 @@ function App() {
             </Pressable>
           ) : null}
         </View>
+
+        {isEditingCity ? (
+          <CityEditor city={activeCity} onSave={updateCity} onCancel={() => setIsEditingCity(false)} />
+        ) : null}
 
         <ExpensePanel
           expenses={expensesForCity}
@@ -1503,8 +1557,10 @@ function App() {
 
         {activeTab === 'plan' ? (
           <ItineraryGeneratorPanel
+            key={activeCity.id}
             guideCount={guideEntries.length}
             docCount={guideEntries.filter((entry) => entry.sourceUrl).length}
+            defaultStartDate={activeCity.startDate ?? ''}
             onGenerate={handleGeneratePlanFromGuides}
           />
         ) : null}

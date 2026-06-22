@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, Text, TextInput, View } from 'react-native';
 
-import { CityEntry, Expense, PackingItem } from '../types';
+import { CityEntry, CitySpace, Expense, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
 import { kindLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
 import { clipText, formatAmount, normalizeAmountInput } from '../lib/helpers';
@@ -162,13 +162,15 @@ export function GuideGeneratorPanel({
 export function ItineraryGeneratorPanel({
   guideCount,
   docCount,
+  defaultStartDate,
   onGenerate,
 }: {
   guideCount: number;
   docCount: number;
+  defaultStartDate: string;
   onGenerate: (startDate: string) => void;
 }) {
-  const [startDate, setStartDate] = useState('');
+  const [startDate, setStartDate] = useState(defaultStartDate);
   const hasGuides = guideCount > 0;
 
   return (
@@ -483,6 +485,127 @@ export function ExpensePanel({
           </Pressable>
         </View>
       ))}
+    </View>
+  );
+}
+
+export function CityEditor({
+  city,
+  onSave,
+  onCancel,
+}: {
+  city: CitySpace;
+  onSave: (input: {
+    title: string;
+    destination: string;
+    startDate: string;
+    endDate: string;
+    members: string[];
+  }) => void;
+  onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(city.title);
+  const [destination, setDestination] = useState(city.destination);
+  const [startDate, setStartDate] = useState(city.startDate ?? '');
+  const [endDate, setEndDate] = useState(city.endDate ?? '');
+  const [members, setMembers] = useState(city.members);
+  const [memberDraft, setMemberDraft] = useState('');
+
+  function addMember() {
+    const name = memberDraft.trim();
+
+    if (name && !members.includes(name)) {
+      setMembers([...members, name]);
+    }
+
+    setMemberDraft('');
+  }
+
+  return (
+    <View style={styles.cityEditor}>
+      <Text style={styles.sectionLabel}>城市设置</Text>
+      <TextInput
+        value={title}
+        onChangeText={setTitle}
+        placeholder="城市名"
+        placeholderTextColor="#8a94a6"
+        style={styles.input}
+      />
+      <TextInput
+        value={destination}
+        onChangeText={setDestination}
+        placeholder="目的地 / 重点，比如 喀什 / 赛里木湖"
+        placeholderTextColor="#8a94a6"
+        style={[styles.input, styles.cityFocusInput]}
+      />
+      <View style={styles.cityEditorDates}>
+        <TextInput
+          value={startDate}
+          onChangeText={setStartDate}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="出发日 2026-07-03"
+          placeholderTextColor="#8a94a6"
+          style={[styles.input, styles.cityEditorDateInput]}
+        />
+        <TextInput
+          value={endDate}
+          onChangeText={setEndDate}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="结束日，可不填"
+          placeholderTextColor="#8a94a6"
+          style={[styles.input, styles.cityEditorDateInput]}
+        />
+      </View>
+      <Text style={styles.expenseFieldLabel}>成员（AA 按这些人均分，点名字可删）</Text>
+      <View style={styles.tagRow}>
+        {members.map((member) => (
+          <Pressable
+            key={member}
+            accessibilityRole="button"
+            accessibilityLabel={`移除成员 ${member}`}
+            onPress={() => setMembers(members.filter((name) => name !== member))}
+            style={({ pressed }) => [styles.memberChip, pressed && styles.secondaryButtonPressed]}
+          >
+            <Text style={styles.memberChipText}>{member} ✕</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={styles.cityEditorAddRow}>
+        <TextInput
+          value={memberDraft}
+          onChangeText={setMemberDraft}
+          onSubmitEditing={addMember}
+          returnKeyType="done"
+          placeholder="加成员，比如 小王"
+          placeholderTextColor="#8a94a6"
+          style={[styles.input, styles.packingInput]}
+        />
+        <Pressable
+          accessibilityRole="button"
+          onPress={addMember}
+          style={({ pressed }) => [styles.packingAddButton, pressed && styles.primaryButtonPressed]}
+        >
+          <Text style={styles.primaryButtonText}>加</Text>
+        </Pressable>
+      </View>
+      <View style={styles.editActionRow}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onCancel}
+          style={({ pressed }) => [styles.cancelEditButton, pressed && styles.secondaryButtonPressed]}
+        >
+          <Text style={styles.secondaryButtonText}>取消</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onSave({ title, destination, startDate, endDate, members })}
+          style={({ pressed }) => [styles.saveEditButton, pressed && styles.primaryButtonPressed]}
+        >
+          <Text style={styles.primaryButtonText}>保存</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }

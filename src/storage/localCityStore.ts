@@ -141,6 +141,8 @@ function normalizeCity(raw: unknown): CitySpace | null {
     title: asString(raw.title, '未命名城市'),
     destination: asString(raw.destination, '待整理'),
     dateRange: asString(raw.dateRange, '城市资料库'),
+    startDate: typeof raw.startDate === 'string' && raw.startDate.length > 0 ? raw.startDate : undefined,
+    endDate: typeof raw.endDate === 'string' && raw.endDate.length > 0 ? raw.endDate : undefined,
     inviteCode: asString(raw.inviteCode, ''),
     members: Array.isArray(raw.members)
       ? raw.members.filter((member): member is string => typeof member === 'string')

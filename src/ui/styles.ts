@@ -276,6 +276,30 @@ export const styles = StyleSheet.create({
     lineHeight: 19,
     marginTop: 10,
   },
+  cityCardHeaderRight: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  cityDateRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  cityActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+  },
+  cityActionButton: {
+    alignItems: 'center',
+    backgroundColor: '#eef4fb',
+    borderRadius: 8,
+    flex: 1,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: 12,
+  },
   cityExtraRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1227,6 +1251,49 @@ export const styles = StyleSheet.create({
   generatorDateInput: {
     marginBottom: 0,
     marginTop: 10,
+  },
+  cityEditor: {
+    backgroundColor: '#ffffff',
+    borderColor: '#dde7f2',
+    borderRadius: 16,
+    borderWidth: 1,
+    gap: 10,
+    marginBottom: 16,
+    padding: 18,
+    ...panelShadow,
+  },
+  cityEditorDates: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  cityEditorDateInput: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  cityEditorAddRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  memberChip: {
+    backgroundColor: '#eef4fb',
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  memberChipText: {
+    color: '#3a4a63',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  cityStatusPill: {
+    backgroundColor: '#eef7f6',
+    borderRadius: 999,
+    color: '#0f766e',
+    fontSize: 12,
+    fontWeight: '800',
+    overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
   entryAmountPill: {
     backgroundColor: '#eaf3ec',
