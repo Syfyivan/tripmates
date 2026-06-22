@@ -1,4 +1,4 @@
-import { EntryKind, CityEntry, CitySpace, PackingItem } from '../types';
+import { EntryKind, CityEntry, CitySpace, Expense, PackingItem } from '../types';
 import { tabs, kindLabels } from '../constants';
 
 export function getComposerTitle(activeTab: EntryKind) {
@@ -267,42 +267,44 @@ export function buildGuideDraftFromIdeas(city: CitySpace, ideas: CityEntry[]) {
   return lines.join('\n');
 }
 
-export function buildPlanDraftFromGuides(city: CitySpace, guides: CityEntry[], ideas: CityEntry[]) {
+export type PlanDayDraft = { title: string; note: string; date?: string };
+
+// Turn the city's guides into one itinerary entry per day. When a start date is
+// given, days are dated sequentially so they drop straight onto the timeline;
+// otherwise they stay undated for the user to schedule.
+export function buildPlanDayDrafts(
+  city: CitySpace,
+  guides: CityEntry[],
+  startDate: string,
+): PlanDayDraft[] {
   const selectedGuides = [...guides]
     .sort((first, second) => Date.parse(first.createdAt) - Date.parse(second.createdAt))
-    .slice(0, 10);
+    .slice(0, 7);
   const dayCount = Math.min(7, Math.max(1, selectedGuides.length));
-  const inspirationAuthors = Array.from(new Set(ideas.map((entry) => entry.author))).slice(0, 4);
-  const lines = [
-    `目标：根据 ${city.title} 的 ${selectedGuides.length} 条攻略生成 ${dayCount} 天行程草稿。`,
-    `攻略范围：${city.destination}`,
-    inspirationAuthors.length
-      ? `已参考灵感作者：${inspirationAuthors.join('、')}`
-      : '已参考灵感作者：暂无同步灵感',
-    '生成原则：每天地点尽量顺路，上午安排核心点，下午安排体验/移动，晚上留给吃饭和休息。',
-    '',
-  ];
+  const normalizedStart = startDate ? normalizePlanDate(startDate) : '';
+  const drafts: PlanDayDraft[] = [];
 
   for (let index = 0; index < dayCount; index += 1) {
     const guide = selectedGuides[index];
     const backupGuide = selectedGuides[(index + 1) % selectedGuides.length] ?? guide;
-    const sourceLabel = guide.sourceUrl ? `来源：${getLinkSourceName(guide.sourceUrl)}` : '来源：手写攻略';
-    const guideSummary = guide.aiSummary || guide.note;
+    const sourceLabel = guide?.sourceUrl ? `来源：${getLinkSourceName(guide.sourceUrl)}` : '来源：手写攻略';
+    const guideSummary = guide?.aiSummary || guide?.note || '';
+    const focus = clipText(guide?.title ?? city.title, 18);
 
-    lines.push(
-      `Day ${index + 1}：${clipText(guide.title, 22)}`,
-      `依据：${sourceLabel}`,
-      `上午：按「${clipText(guide.title, 18)}」里的核心地点安排，先核对开放时间和预约。`,
-      `下午：继续处理 ${clipText(guideSummary, 46)}，并把交通耗时留足。`,
-      `晚上：围绕 ${clipText(backupGuide.title, 18)} 附近吃饭、散步或休息。`,
-      '待确认：实际地址、营业时间、门票/预约、跨城交通、住宿位置。',
-      '',
-    );
+    drafts.push({
+      title: `Day ${index + 1}：${focus}`,
+      note: [
+        `依据：${sourceLabel}`,
+        `上午：按「${focus}」里的核心地点安排，先核对开放时间和预约。`,
+        `下午：继续处理 ${clipText(guideSummary, 46)}，并把交通耗时留足。`,
+        `晚上：围绕 ${clipText(backupGuide?.title ?? focus, 18)} 附近吃饭、散步或休息。`,
+        '待确认：实际地址、营业时间、门票/预约、跨城交通、住宿位置。',
+      ].join('\n'),
+      date: normalizedStart ? addDays(normalizedStart, index) : undefined,
+    });
   }
 
-  lines.push('下一步：接入飞书正文读取后，可以把文档里的具体时间、地址和交通直接填进每天安排。');
-
-  return lines.join('\n');
+  return drafts;
 }
 
 export function summarizeIdeaForGuide(entry: CityEntry) {
@@ -386,6 +388,23 @@ export function formatPlanDateLabel(date: string) {
   }
 
   return `${parsed.getMonth() + 1}月${parsed.getDate()}日 ${WEEKDAY_LABELS[parsed.getDay()]}`;
+}
+
+// Add a number of days to a canonical YYYY-MM-DD date, returning the same format.
+export function addDays(date: string, days: number) {
+  const parsed = parsePlanDate(date);
+
+  if (!parsed) {
+    return '';
+  }
+
+  parsed.setDate(parsed.getDate() + days);
+
+  const year = parsed.getFullYear();
+  const month = String(parsed.getMonth() + 1).padStart(2, '0');
+  const day = String(parsed.getDate()).padStart(2, '0');
+
+  return `${year}-${month}-${day}`;
 }
 
 export type PlanDayGroup = {
@@ -473,9 +492,9 @@ export type BudgetTransfer = { from: string; to: string; amount: number };
 
 export type CityBudgetSummary = {
   total: number;
-  entryCount: number;
+  count: number;
   perPerson: number | null;
-  byTag: Array<{ tag: string; amount: number }>;
+  byCategory: Array<{ category: string; amount: number }>;
   people: BudgetPerson[];
   transfers: BudgetTransfer[];
 };
@@ -522,26 +541,28 @@ function settleBalances(people: BudgetPerson[]): BudgetTransfer[] {
   return transfers;
 }
 
-// Sum every priced entry, break the total down by tag, and compute an AA
-// settle-up: how much each person paid (payer defaults to the entry author),
-// their balance against an equal share, and who should transfer what to square.
-export function summarizeCityBudget(entries: CityEntry[], members: string[]): CityBudgetSummary {
-  const priced = entries.filter(
-    (entry) => typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount > 0,
+export function sortExpenses(expenses: Expense[]) {
+  return [...expenses].sort(
+    (first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt),
   );
-  const total = priced.reduce((sum, entry) => sum + (entry.amount ?? 0), 0);
+}
 
-  const tagTotals = new Map<string, number>();
+// Sum the city's ledger, break it down by category, and compute an AA settle-up:
+// how much each person paid, their balance against an equal share, and who
+// should transfer what to square up.
+export function summarizeCityBudget(expenses: Expense[], members: string[]): CityBudgetSummary {
+  const total = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+
+  const categoryTotals = new Map<string, number>();
   const paidByName = new Map<string, number>();
-  for (const entry of priced) {
-    const amount = entry.amount ?? 0;
-    tagTotals.set(entry.tag, (tagTotals.get(entry.tag) ?? 0) + amount);
-    const payer = entry.payer || entry.author || '我';
-    paidByName.set(payer, (paidByName.get(payer) ?? 0) + amount);
+  for (const expense of expenses) {
+    categoryTotals.set(expense.category, (categoryTotals.get(expense.category) ?? 0) + expense.amount);
+    const payer = expense.payer || '我';
+    paidByName.set(payer, (paidByName.get(payer) ?? 0) + expense.amount);
   }
 
-  const byTag = Array.from(tagTotals.entries())
-    .map(([tag, amount]) => ({ tag, amount }))
+  const byCategory = Array.from(categoryTotals.entries())
+    .map(([category, amount]) => ({ category, amount }))
     .sort((first, second) => second.amount - first.amount);
 
   // Split across everyone in the group plus anyone who paid but isn't listed.
@@ -556,21 +577,18 @@ export function summarizeCityBudget(entries: CityEntry[], members: string[]): Ci
 
   return {
     total,
-    entryCount: priced.length,
+    count: expenses.length,
     perPerson: names.length > 0 ? total / names.length : null,
-    byTag,
+    byCategory,
     people,
-    transfers: priced.length > 0 ? settleBalances(people) : [],
+    transfers: expenses.length > 0 ? settleBalances(people) : [],
   };
 }
 
 // --- City export ------------------------------------------------------------
 
 function entryMarkdownLines(entry: CityEntry): string[] {
-  const lines: string[] = [];
-  const amount = typeof entry.amount === 'number' ? `（${formatAmount(entry.amount)}）` : '';
-
-  lines.push(`- **${entry.title}**${amount}`);
+  const lines: string[] = [`- **${entry.title}**`];
 
   if (entry.note) {
     lines.push(`  ${entry.note.replace(/\n+/g, ' ').trim()}`);
@@ -593,21 +611,23 @@ export function buildCityMarkdown({
   city,
   entries,
   packing,
+  expenses,
 }: {
   city: CitySpace;
   entries: CityEntry[];
   packing: PackingItem[];
+  expenses: Expense[];
 }) {
   const lines: string[] = [`# ${city.title}`, '', `${city.dateRange} · ${city.destination}`];
 
-  const budget = summarizeCityBudget(entries, city.members);
-  if (budget.entryCount > 0) {
-    lines.push('', '## 预算', `- 总花费：${formatAmount(budget.total)}`);
+  const budget = summarizeCityBudget(expenses, city.members);
+  if (budget.count > 0) {
+    lines.push('', '## 账本', `- 总花费：${formatAmount(budget.total)}`);
     if (budget.perPerson !== null) {
       lines.push(`- 人均（AA）：${formatAmount(budget.perPerson)}`);
     }
-    for (const item of budget.byTag) {
-      lines.push(`- ${item.tag}：${formatAmount(item.amount)}`);
+    for (const item of budget.byCategory) {
+      lines.push(`- ${item.category}：${formatAmount(item.amount)}`);
     }
 
     if (budget.transfers.length > 0) {

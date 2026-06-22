@@ -1148,6 +1148,67 @@ export const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
+  expenseEmpty: {
+    color: '#6b7587',
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 19,
+  },
+  expenseForm: {
+    borderTopColor: '#e2e8f2',
+    borderTopWidth: 1,
+    gap: 8,
+    paddingTop: 12,
+  },
+  expenseInputRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  expenseTitleInput: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  expenseAmountInput: {
+    marginBottom: 0,
+    width: 96,
+  },
+  expenseFieldLabel: {
+    color: '#46506b',
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  expenseItem: {
+    alignItems: 'center',
+    borderTopColor: '#eef2f8',
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    paddingTop: 10,
+  },
+  expenseItemMain: {
+    flex: 1,
+  },
+  expenseItemTitle: {
+    color: '#152033',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  expenseItemMeta: {
+    color: '#6b7587',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  expenseItemAmount: {
+    color: '#152033',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  generatorDateInput: {
+    marginBottom: 0,
+    marginTop: 10,
+  },
   entryAmountPill: {
     backgroundColor: '#eaf3ec',
     borderRadius: 8,

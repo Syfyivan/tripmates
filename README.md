@@ -11,9 +11,9 @@ Tripmates is a lightweight Expo app for a small group of friends to build a priv
 - Inspiration entries can store a Xiaohongshu/Douyin source link plus a short note for later Codex整理.
 - Guide entries can be generated from the current city's inspiration board as a day-by-day draft.
 - Guide entries can store a Feishu/Lark document link as their source.
-- Itinerary entries can be generated from the current city's guide board and linked guide documents.
+- Itinerary entries can be generated from the current city's guide board as one dated entry per day (Day 1, Day 2, ...), optionally seeded from a start date so they land straight on the timeline.
 - Itinerary entries can carry a calendar date and the itinerary board renders them as a day-by-day timeline (Day 1, Day 2, ...), with unscheduled items grouped at the end.
-- Any entry can record a cost (and who paid); the city shows a budget summary with the total, a per-tag breakdown, and an AA settle-up — how much each person paid, their balance, and who should transfer what to square up.
+- Each city has a dedicated expense ledger (账本) for during-trip spending — amount, payer, and category per entry — with a summary, a per-category breakdown, and an AA settle-up (who paid, each person's balance, and who should transfer what to square up). Kept on-device for now; the four content boards stay money-free.
 - Each city has a packing checklist with add, check-off progress, and delete (kept on-device for now; not yet synced).
 - Memory entries can hold photos: the data model, on-device storage, sync-preservation, and thumbnail rendering are in place; picking from the album turns on after a one-step install (see "Photos" below).
 - Any entry can record a place (a name or `lat,lng`); the card shows a "在地图打开" button that launches the system maps app. An embedded map view is a follow-up (see "Maps" below).
@@ -97,14 +97,6 @@ alter table public.city_entries
 add column if not exists plan_date text;
 ```
 
-And once more for per-entry spending so the budget summary syncs (otherwise the
-app keeps amounts on-device and syncs everything else):
-
-```sql
-alter table public.city_entries
-add column if not exists amount numeric;
-```
-
 And for per-entry places so the maps link syncs between members:
 
 ```sql
@@ -112,12 +104,7 @@ alter table public.city_entries
 add column if not exists location text;
 ```
 
-And for the expense payer so the AA settle-up matches across members:
-
-```sql
-alter table public.city_entries
-add column if not exists payer_name text;
-```
+(The expense ledger and packing list are on-device for now and need no SQL.)
 
 ## Photos (one-step activation)
 

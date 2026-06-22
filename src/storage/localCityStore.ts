@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { defaultLocalState } from '../data/seed';
-import { CityEntry, CitySpace, EntryKind, LocalCityState, PackingItem } from '../types';
+import { CityEntry, CitySpace, EntryKind, Expense, LocalCityState, PackingItem } from '../types';
 
 const LOCAL_STATE_KEY = 'tripmates:v3:city-library-state';
 
@@ -53,17 +53,53 @@ function migrateLocalCityState(parsed: Partial<LocalCityState>): LocalCityState 
         .filter((item): item is PackingItem => item !== null && cityIds.has(item.cityId))
     : [];
 
+  const expenses = Array.isArray(parsed.expenses)
+    ? parsed.expenses
+        .map((item) => normalizeExpense(item))
+        .filter((item): item is Expense => item !== null && cityIds.has(item.cityId))
+    : [];
+
   const activeCityId =
     typeof parsed.activeCityId === 'string' && cityIds.has(parsed.activeCityId)
       ? parsed.activeCityId
       : cities[0].id;
 
   return {
-    version: 5,
+    version: 6,
     activeCityId,
     cities,
     entries,
     packing,
+    expenses,
+  };
+}
+
+function normalizeExpense(raw: unknown): Expense | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.cityId !== 'string') {
+    return null;
+  }
+
+  const amount = typeof raw.amount === 'number' && Number.isFinite(raw.amount) ? raw.amount : NaN;
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  const createdAt = asString(raw.createdAt, now);
+
+  return {
+    id: raw.id,
+    cityId: raw.cityId,
+    title: asString(raw.title, '花费'),
+    amount,
+    payer: asString(raw.payer, '我'),
+    category: asString(raw.category, '其他'),
+    note: typeof raw.note === 'string' && raw.note.length > 0 ? raw.note : undefined,
+    date: typeof raw.date === 'string' && raw.date.length > 0 ? raw.date : undefined,
+    author: asString(raw.author, '我'),
+    createdAt,
+    updatedAt: asString(raw.updatedAt, createdAt),
   };
 }
 
@@ -136,15 +172,10 @@ function normalizeEntry(raw: unknown): CityEntry | null {
     sourceUrl: typeof raw.sourceUrl === 'string' ? raw.sourceUrl : undefined,
     aiSummary: typeof raw.aiSummary === 'string' ? raw.aiSummary : undefined,
     date: typeof raw.date === 'string' && raw.date.length > 0 ? raw.date : undefined,
-    amount:
-      typeof raw.amount === 'number' && Number.isFinite(raw.amount) && raw.amount >= 0
-        ? raw.amount
-        : undefined,
     photos: Array.isArray(raw.photos)
       ? raw.photos.filter((uri): uri is string => typeof uri === 'string' && uri.length > 0)
       : undefined,
     location: typeof raw.location === 'string' && raw.location.length > 0 ? raw.location : undefined,
-    payer: typeof raw.payer === 'string' && raw.payer.length > 0 ? raw.payer : undefined,
     tag: asString(raw.tag, '景点'),
     author: asString(raw.author, '我'),
     meta: asString(raw.meta, ''),

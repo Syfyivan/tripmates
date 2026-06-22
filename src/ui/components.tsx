@@ -1,9 +1,10 @@
+import { useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, Text, TextInput, View } from 'react-native';
 
-import { CityEntry, PackingItem } from '../types';
+import { CityEntry, Expense, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
-import { kindLabels, appCapabilityVersion, updateSuccessSignal } from '../constants';
-import { clipText, formatAmount } from '../lib/helpers';
+import { kindLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
+import { clipText, formatAmount, normalizeAmountInput } from '../lib/helpers';
 import type { CityBudgetSummary } from '../lib/helpers';
 import { getUpdateRuntimeLabel } from '../lib/updates';
 import { styles } from './styles';
@@ -165,8 +166,9 @@ export function ItineraryGeneratorPanel({
 }: {
   guideCount: number;
   docCount: number;
-  onGenerate: () => void;
+  onGenerate: (startDate: string) => void;
 }) {
+  const [startDate, setStartDate] = useState('');
   const hasGuides = guideCount > 0;
 
   return (
@@ -175,9 +177,20 @@ export function ItineraryGeneratorPanel({
         <Text style={styles.sectionLabel}>行程生成</Text>
         <Text style={styles.generatorText}>
           {hasGuides
-            ? `已有 ${guideCount} 条攻略，其中 ${docCount} 条关联了文档，可以生成行程草稿。`
+            ? `已有 ${guideCount} 条攻略，其中 ${docCount} 条关联了文档，可以按天生成行程。`
             : '先在攻略里上传飞书文档或添加攻略草稿，再生成行程。'}
         </Text>
+        {hasGuides ? (
+          <TextInput
+            value={startDate}
+            onChangeText={setStartDate}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="出发日期，可不填，如 2026-07-03"
+            placeholderTextColor="#8a94a6"
+            style={[styles.input, styles.generatorDateInput]}
+          />
+        ) : null}
         <Text style={styles.generatorWarning}>
           仅建议主整理人使用：攻略和日期未确认前，朋友不要随手生成行程。
         </Text>
@@ -185,7 +198,7 @@ export function ItineraryGeneratorPanel({
       <Pressable
         accessibilityRole="button"
         disabled={!hasGuides}
-        onPress={onGenerate}
+        onPress={() => onGenerate(startDate)}
         style={({ pressed }) => [
           styles.generatorButton,
           pressed && styles.primaryButtonPressed,
@@ -198,67 +211,195 @@ export function ItineraryGeneratorPanel({
   );
 }
 
-export function BudgetPanel({ summary }: { summary: CityBudgetSummary }) {
-  if (summary.entryCount === 0) {
-    return null;
+export function ExpensePanel({
+  expenses,
+  summary,
+  members,
+  onAdd,
+  onDelete,
+}: {
+  expenses: Expense[];
+  summary: CityBudgetSummary;
+  members: string[];
+  onAdd: (input: { title: string; amount: number; payer: string; category: string }) => void;
+  onDelete: (id: string) => void;
+}) {
+  const [title, setTitle] = useState('');
+  const [amount, setAmount] = useState('');
+  const [payer, setPayer] = useState(() => members[0] ?? '我');
+  const [category, setCategory] = useState(expenseCategories[0]);
+
+  const parsedAmount = normalizeAmountInput(amount);
+  const canAdd = parsedAmount !== null && parsedAmount > 0;
+
+  function submit() {
+    if (parsedAmount === null || parsedAmount <= 0) {
+      return;
+    }
+
+    onAdd({
+      title: title.trim() || category,
+      amount: parsedAmount,
+      payer: payer.trim() || members[0] || '我',
+      category,
+    });
+    setTitle('');
+    setAmount('');
   }
 
   return (
     <View style={styles.budgetPanel}>
       <View style={styles.budgetHeader}>
-        <Text style={styles.sectionLabel}>预算 · 已记花费</Text>
-        <Text style={styles.budgetCount}>{summary.entryCount} 笔</Text>
+        <Text style={styles.sectionLabel}>账本 · 花费 / AA</Text>
+        <Text style={styles.budgetCount}>{summary.count} 笔</Text>
       </View>
-      <View style={styles.budgetTotals}>
-        <View>
-          <Text style={styles.budgetTotalValue}>{formatAmount(summary.total)}</Text>
-          <Text style={styles.budgetTotalLabel}>总花费</Text>
-        </View>
-        {summary.perPerson !== null ? (
-          <View style={styles.budgetPerPerson}>
-            <Text style={styles.budgetTotalValue}>{formatAmount(summary.perPerson)}</Text>
-            <Text style={styles.budgetTotalLabel}>人均（AA）</Text>
+
+      {summary.count > 0 ? (
+        <>
+          <View style={styles.budgetTotals}>
+            <View>
+              <Text style={styles.budgetTotalValue}>{formatAmount(summary.total)}</Text>
+              <Text style={styles.budgetTotalLabel}>总花费</Text>
+            </View>
+            {summary.perPerson !== null ? (
+              <View style={styles.budgetPerPerson}>
+                <Text style={styles.budgetTotalValue}>{formatAmount(summary.perPerson)}</Text>
+                <Text style={styles.budgetTotalLabel}>人均（AA）</Text>
+              </View>
+            ) : null}
           </View>
-        ) : null}
-      </View>
-      {summary.byTag.length > 0 ? (
-        <View style={styles.budgetTagRow}>
-          {summary.byTag.map((item) => (
-            <View key={item.tag} style={styles.budgetTagChip}>
-              <Text style={styles.budgetTagText}>{item.tag}</Text>
-              <Text style={styles.budgetTagAmount}>{formatAmount(item.amount)}</Text>
+          {summary.byCategory.length > 0 ? (
+            <View style={styles.budgetTagRow}>
+              {summary.byCategory.map((item) => (
+                <View key={item.category} style={styles.budgetTagChip}>
+                  <Text style={styles.budgetTagText}>{item.category}</Text>
+                  <Text style={styles.budgetTagAmount}>{formatAmount(item.amount)}</Text>
+                </View>
+              ))}
             </View>
-          ))}
+          ) : null}
+          {summary.transfers.length > 0 ? (
+            <View style={styles.settleSection}>
+              <Text style={styles.settleLabel}>谁付了多少</Text>
+              {summary.people.map((person) => (
+                <View key={person.name} style={styles.settleRow}>
+                  <Text style={styles.settleName} numberOfLines={1}>
+                    {person.name}
+                  </Text>
+                  <Text style={styles.settlePaid}>已付 {formatAmount(person.paid)}</Text>
+                  <Text
+                    style={[
+                      styles.settleBalance,
+                      person.balance < 0 ? styles.settleBalanceNeg : styles.settleBalancePos,
+                    ]}
+                  >
+                    {person.balance >= 0 ? '应收 ' : '应补 '}
+                    {formatAmount(Math.abs(person.balance))}
+                  </Text>
+                </View>
+              ))}
+              <Text style={styles.settleLabel}>怎么结清</Text>
+              {summary.transfers.map((transfer, index) => (
+                <Text key={`${transfer.from}-${transfer.to}-${index}`} style={styles.settleTransfer}>
+                  {transfer.from} → {transfer.to}　{formatAmount(transfer.amount)}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </>
+      ) : (
+        <Text style={styles.expenseEmpty}>旅途中随手记一笔，谁付的、花了多少，最后自动算 AA。</Text>
+      )}
+
+      <View style={styles.expenseForm}>
+        <View style={styles.expenseInputRow}>
+          <TextInput
+            value={title}
+            onChangeText={setTitle}
+            placeholder="花在哪，可不填"
+            placeholderTextColor="#8a94a6"
+            style={[styles.input, styles.expenseTitleInput]}
+          />
+          <TextInput
+            value={amount}
+            onChangeText={setAmount}
+            keyboardType="decimal-pad"
+            placeholder="金额"
+            placeholderTextColor="#8a94a6"
+            style={[styles.input, styles.expenseAmountInput]}
+          />
         </View>
-      ) : null}
-      {summary.transfers.length > 0 ? (
-        <View style={styles.settleSection}>
-          <Text style={styles.settleLabel}>谁付了多少</Text>
-          {summary.people.map((person) => (
-            <View key={person.name} style={styles.settleRow}>
-              <Text style={styles.settleName} numberOfLines={1}>
-                {person.name}
-              </Text>
-              <Text style={styles.settlePaid}>已付 {formatAmount(person.paid)}</Text>
-              <Text
-                style={[
-                  styles.settleBalance,
-                  person.balance < 0 ? styles.settleBalanceNeg : styles.settleBalancePos,
-                ]}
+        <Text style={styles.expenseFieldLabel}>谁付的</Text>
+        <View style={styles.tagRow}>
+          {members.map((member) => {
+            const isActive = payer === member;
+
+            return (
+              <Pressable
+                key={member}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                onPress={() => setPayer(member)}
+                style={[styles.tagChip, isActive && styles.tagChipActive]}
               >
-                {person.balance >= 0 ? '应收 ' : '应补 '}
-                {formatAmount(Math.abs(person.balance))}
-              </Text>
-            </View>
-          ))}
-          <Text style={styles.settleLabel}>怎么结清</Text>
-          {summary.transfers.map((transfer, index) => (
-            <Text key={`${transfer.from}-${transfer.to}-${index}`} style={styles.settleTransfer}>
-              {transfer.from} → {transfer.to}　{formatAmount(transfer.amount)}
-            </Text>
-          ))}
+                <Text style={[styles.tagText, isActive && styles.tagTextActive]}>{member}</Text>
+              </Pressable>
+            );
+          })}
         </View>
-      ) : null}
+        <Text style={styles.expenseFieldLabel}>分类</Text>
+        <View style={styles.tagRow}>
+          {expenseCategories.map((item) => {
+            const isActive = category === item;
+
+            return (
+              <Pressable
+                key={item}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                onPress={() => setCategory(item)}
+                style={[styles.tagChip, isActive && styles.tagChipActive]}
+              >
+                <Text style={[styles.tagText, isActive && styles.tagTextActive]}>{item}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!canAdd}
+          onPress={submit}
+          style={({ pressed }) => [
+            styles.primaryButton,
+            pressed && styles.primaryButtonPressed,
+            !canAdd && styles.buttonDisabled,
+          ]}
+        >
+          <Text style={styles.primaryButtonText}>记一笔</Text>
+        </Pressable>
+      </View>
+
+      {expenses.map((expense) => (
+        <View key={expense.id} style={styles.expenseItem}>
+          <View style={styles.expenseItemMain}>
+            <Text style={styles.expenseItemTitle} numberOfLines={1}>
+              {expense.title}
+            </Text>
+            <Text style={styles.expenseItemMeta}>
+              {expense.category} · {expense.payer} 付
+            </Text>
+          </View>
+          <Text style={styles.expenseItemAmount}>{formatAmount(expense.amount)}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="删除花费"
+            onPress={() => onDelete(expense.id)}
+            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+          >
+            <Text style={styles.packingDeleteText}>删</Text>
+          </Pressable>
+        </View>
+      ))}
     </View>
   );
 }

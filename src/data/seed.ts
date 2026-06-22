@@ -1,4 +1,4 @@
-import { LocalCityState, CityEntry, CitySpace, PackingItem } from '../types';
+import { LocalCityState, CityEntry, CitySpace, Expense, PackingItem } from '../types';
 
 const now = '2026-05-31T00:00:00.000Z';
 
@@ -62,7 +62,6 @@ export const seedEntries: CityEntry[] = [
     note: '上午确认独库开放与油量，午后慢慢往赛里木湖方向走，晚上提前订好住处。',
     tag: '交通',
     date: '2026-07-03',
-    amount: 620,
     author: 'Mia',
     meta: '第 3 天',
     createdAt: now,
@@ -77,7 +76,6 @@ export const seedEntries: CityEntry[] = [
     note: '早上环湖，午后去果子沟大桥方向看光线，晚上住伊宁或清水河看整体行程节奏。',
     tag: '景点',
     date: '2026-07-04',
-    amount: 380,
     location: '赛里木湖',
     author: 'Ivan',
     meta: '第 4 天',
@@ -133,7 +131,6 @@ export const seedEntries: CityEntry[] = [
     note: '第一天银滩和侨港，第二天看天气决定涠洲岛或城市慢逛。',
     tag: '住宿',
     date: '2026-08-12',
-    amount: 820,
     author: '朋友小队',
     meta: '两日线',
     createdAt: now,
@@ -172,10 +169,50 @@ export const seedPacking: PackingItem[] = [
   },
 ];
 
+export const seedExpenses: Expense[] = [
+  {
+    id: 'xinjiang-exp-1',
+    cityId: 'city-xinjiang',
+    title: '独库沿途住宿',
+    amount: 620,
+    payer: 'Mia',
+    category: '住宿',
+    date: '2026-07-03',
+    author: 'Mia',
+    createdAt: now,
+    updatedAt: now,
+  },
+  {
+    id: 'xinjiang-exp-2',
+    cityId: 'city-xinjiang',
+    title: '赛里木湖门票 + 午饭',
+    amount: 380,
+    payer: 'Ivan',
+    category: '门票',
+    date: '2026-07-04',
+    author: 'Ivan',
+    createdAt: now,
+    updatedAt: now,
+  },
+  {
+    id: 'guangxi-exp-1',
+    cityId: 'city-guangxi',
+    title: '北海两晚住宿',
+    amount: 820,
+    payer: '朋友小队',
+    category: '住宿',
+    date: '2026-08-12',
+    author: '朋友小队',
+    createdAt: now,
+    updatedAt: now,
+  },
+];
+
 export const defaultLocalState: LocalCityState = {
-  version: 5,
+  version: 6,
   activeCityId: defaultCity.id,
   cities: defaultCities,
   entries: seedEntries,
   packing: seedPacking,
+  expenses: seedExpenses,
 };

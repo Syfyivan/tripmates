@@ -11,11 +11,6 @@ export type CityEntry = {
   // Calendar date for itinerary (plan) entries, stored as YYYY-MM-DD. Empty for
   // other kinds or for plan entries not yet scheduled to a specific day.
   date?: string;
-  // Optional cost in CNY for any entry; feeds the city budget summary.
-  amount?: number;
-  // Who actually paid (a city member name). Defaults to the author when unset;
-  // used for the AA settle-up.
-  payer?: string;
   // Local photo URIs (mainly for memory entries). On-device only for now — not
   // sent to Supabase, and preserved locally across syncs.
   photos?: string[];
@@ -29,6 +24,22 @@ export type CityEntry = {
   updatedAt: string;
   remoteId?: string;
   syncStatus: 'local' | 'synced' | 'error';
+};
+
+// A money entry, recorded mainly during the trip. Lives in its own ledger,
+// separate from the four content boards. Feeds the AA settle-up.
+export type Expense = {
+  id: string;
+  cityId: string;
+  title: string;
+  amount: number;
+  payer: string;
+  category: string;
+  note?: string;
+  date?: string;
+  author: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type PackingItem = {
@@ -54,10 +65,12 @@ export type CitySpace = {
 };
 
 export type LocalCityState = {
-  version: 5;
+  version: 6;
   activeCityId: string;
   cities: CitySpace[];
   entries: CityEntry[];
   // Per-city packing checklists. Local-first; not yet synced to Supabase.
   packing: PackingItem[];
+  // Per-city money ledger. Local-first; not yet synced to Supabase.
+  expenses: Expense[];
 };

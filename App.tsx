@@ -33,7 +33,7 @@ import {
   subscribeToAuthChanges,
 } from './src/services/citySync';
 import { loadLocalCityState, saveLocalCityState } from './src/storage/localCityStore';
-import { EntryKind, LocalCityState, CityEntry, CitySpace, PackingItem } from './src/types';
+import { EntryKind, LocalCityState, CityEntry, CitySpace, Expense, PackingItem } from './src/types';
 import { tabs, tags, kindLabels, syncLabels } from './src/constants';
 import type { UpdateStatus, CodexExportState } from './src/constants';
 import { styles } from './src/ui/styles';
@@ -42,7 +42,7 @@ import {
   DeleteConfirmModal,
   GuideGeneratorPanel,
   ItineraryGeneratorPanel,
-  BudgetPanel,
+  ExpensePanel,
   PackingPanel,
   Stat,
   MiniStat,
@@ -63,15 +63,14 @@ import {
   isSupportedInspirationLink,
   buildGuideDocSummaryDraft,
   buildGuideDraftFromIdeas,
-  buildPlanDraftFromGuides,
+  buildPlanDayDrafts,
   normalizePlanDate,
   formatPlanDateLabel,
   groupPlanEntriesByDate,
-  normalizeAmountInput,
-  formatAmount,
   summarizeCityBudget,
   getPackingProgress,
   sortPackingItems,
+  sortExpenses,
   buildMapUrl,
   clipText,
   buildCityMarkdown,
@@ -95,8 +94,6 @@ function App() {
   const [draftUrl, setDraftUrl] = useState('');
   const [draftAiSummary, setDraftAiSummary] = useState('');
   const [draftDate, setDraftDate] = useState('');
-  const [draftAmount, setDraftAmount] = useState('');
-  const [draftPayer, setDraftPayer] = useState('');
   const [draftLocation, setDraftLocation] = useState('');
   const [draftTag, setDraftTag] = useState(tags[0]);
   const [packingDraft, setPackingDraft] = useState('');
@@ -273,9 +270,14 @@ function App() {
     [activeCity.id, cityState.entries],
   );
 
+  const expensesForCity = useMemo(
+    () => sortExpenses(cityState.expenses.filter((expense) => expense.cityId === activeCity.id)),
+    [activeCity.id, cityState.expenses],
+  );
+
   const budgetSummary = useMemo(
-    () => summarizeCityBudget(entriesForCity, activeCity.members),
-    [entriesForCity, activeCity.members],
+    () => summarizeCityBudget(expensesForCity, activeCity.members),
+    [expensesForCity, activeCity.members],
   );
 
   const packingForCity = useMemo(
@@ -358,8 +360,6 @@ function App() {
     setDraftUrl('');
     setDraftAiSummary('');
     setDraftDate('');
-    setDraftAmount('');
-    setDraftPayer('');
     setDraftLocation('');
     setDraftTag(tags[0]);
     setEditingEntryId(null);
@@ -373,8 +373,6 @@ function App() {
     setDraftUrl(entry.sourceUrl ?? '');
     setDraftAiSummary(entry.aiSummary ?? '');
     setDraftDate(entry.date ?? '');
-    setDraftAmount(typeof entry.amount === 'number' ? String(entry.amount) : '');
-    setDraftPayer(entry.payer ?? '');
     setDraftLocation(entry.location ?? '');
     setDraftTag(entry.tag);
     setStorageMessage(`正在编辑${kindLabels[entry.kind]}，改完点保存`);
@@ -413,17 +411,7 @@ function App() {
       return;
     }
 
-    const trimmedAmount = draftAmount.trim();
-    const amount = trimmedAmount ? normalizeAmountInput(trimmedAmount) : null;
-
-    if (trimmedAmount && amount === null) {
-      setStorageMessage('花费金额认不出，填数字就行，比如 380');
-      return;
-    }
-
     const location = draftLocation.trim() || undefined;
-    // Payer only matters for priced entries; drop it otherwise to avoid noise.
-    const payer = amount !== null && draftPayer.trim() ? draftPayer.trim() : undefined;
 
     const now = new Date().toISOString();
 
@@ -440,8 +428,6 @@ function App() {
                 sourceUrl: sourceUrl || undefined,
                 aiSummary: draftAiSummary || undefined,
                 date: planDate || undefined,
-                amount: amount ?? undefined,
-                payer,
                 location,
                 tag: draftTag,
                 meta: '已编辑',
@@ -470,8 +456,6 @@ function App() {
           sourceUrl: sourceUrl || undefined,
           aiSummary: draftAiSummary || undefined,
           date: planDate || undefined,
-          amount: amount ?? undefined,
-          payer,
           location,
           tag: draftTag,
           author: session?.user.email ?? '我',
@@ -530,11 +514,38 @@ function App() {
     }));
   }
 
+  function addExpense(input: { title: string; amount: number; payer: string; category: string }) {
+    const now = new Date().toISOString();
+    const randomSuffix = Math.random().toString(36).slice(2, 8);
+    const newExpense: Expense = {
+      id: `exp-${Date.now()}-${randomSuffix}`,
+      cityId: activeCity.id,
+      title: input.title,
+      amount: input.amount,
+      payer: input.payer,
+      category: input.category,
+      author: session?.user.email ?? '我',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setCityState((current) => ({ ...current, expenses: [newExpense, ...current.expenses] }));
+    setStorageMessage('账本已记一笔');
+  }
+
+  function deleteExpense(expenseId: string) {
+    setCityState((current) => ({
+      ...current,
+      expenses: current.expenses.filter((expense) => expense.id !== expenseId),
+    }));
+  }
+
   async function handleShareCity() {
     const markdown = buildCityMarkdown({
       city: activeCity,
       entries: entriesForCity,
       packing: cityState.packing.filter((item) => item.cityId === activeCity.id),
+      expenses: expensesForCity,
     });
 
     try {
@@ -658,38 +669,44 @@ function App() {
     setStorageMessage('攻略草稿已生成');
   }
 
-  function handleGeneratePlanFromGuides() {
+  function handleGeneratePlanFromGuides(startDate: string) {
     if (guideEntries.length === 0) {
       setStorageMessage('先在攻略里添加飞书文档或攻略草稿');
       return;
     }
 
-    const now = new Date().toISOString();
-    const randomSuffix = Math.random().toString(36).slice(2, 8);
-    const planNote = buildPlanDraftFromGuides(activeCity, guideEntries, ideaEntries);
+    const trimmedStart = startDate.trim();
+    const normalizedStart = trimmedStart ? normalizePlanDate(trimmedStart) : '';
 
-    setCityState((current) => ({
-      ...current,
-      entries: [
-        {
-          id: `plan-${Date.now()}-${randomSuffix}`,
-          cityId: activeCity.id,
-          kind: 'plan',
-          title: `${activeCity.title} 行程草稿`,
-          note: planNote,
-          tag: '交通',
-          author: session?.user.email ?? '我',
-          meta: `由 ${guideEntries.length} 条攻略生成`,
-          createdAt: now,
-          updatedAt: now,
-          syncStatus: 'local',
-        },
-        ...current.entries,
-      ],
+    if (trimmedStart && !normalizedStart) {
+      setStorageMessage('出发日期认不出，试试 2026-07-03 这样的写法');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const baseTime = Date.now();
+    const drafts = buildPlanDayDrafts(activeCity, guideEntries, normalizedStart);
+    const newEntries: CityEntry[] = drafts.map((draft, index) => ({
+      id: `plan-${baseTime}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+      cityId: activeCity.id,
+      kind: 'plan',
+      title: draft.title,
+      note: draft.note,
+      date: draft.date,
+      tag: '交通',
+      author: session?.user.email ?? '我',
+      meta: `由 ${guideEntries.length} 条攻略生成`,
+      createdAt: now,
+      updatedAt: now,
+      syncStatus: 'local',
     }));
+
+    setCityState((current) => ({ ...current, entries: [...newEntries, ...current.entries] }));
     setActiveTab('plan');
     resetDraft();
-    setStorageMessage('行程草稿已生成');
+    setStorageMessage(
+      normalizedStart ? '已按天生成行程并排好日期' : '已按天生成行程，可逐条补日期',
+    );
   }
 
   async function openEntryLink(sourceUrl: string) {
@@ -955,7 +972,7 @@ function App() {
     try {
       const remoteCity = await joinCityByInvite(code);
       setCityState((current) => ({
-        version: 5,
+        version: 6,
         activeCityId: remoteCity.city.id,
         cities: [
           remoteCity.city,
@@ -966,6 +983,7 @@ function App() {
           ...current.entries.filter((entry) => entry.cityId !== remoteCity.city.id),
         ],
         packing: current.packing,
+        expenses: current.expenses,
       }));
       setInviteCode('');
       setCodexExport(null);
@@ -985,18 +1003,8 @@ function App() {
     return (
       <View key={entry.id} style={styles.entryCard}>
         <View style={styles.entryTopRow}>
-          <View style={styles.entryTagGroup}>
-            <View style={styles.entryTag}>
-              <Text style={styles.entryTagText}>{entry.tag}</Text>
-            </View>
-            {typeof entry.amount === 'number' ? (
-              <View style={styles.entryAmountPill}>
-                <Text style={styles.entryAmountText}>
-                  {formatAmount(entry.amount)}
-                  {entry.payer ? ` · ${entry.payer}` : ''}
-                </Text>
-              </View>
-            ) : null}
+          <View style={styles.entryTag}>
+            <Text style={styles.entryTagText}>{entry.tag}</Text>
           </View>
           <View
             style={[
@@ -1293,7 +1301,13 @@ function App() {
           ) : null}
         </View>
 
-        <BudgetPanel summary={budgetSummary} />
+        <ExpensePanel
+          expenses={expensesForCity}
+          summary={budgetSummary}
+          members={activeCity.members}
+          onAdd={addExpense}
+          onDelete={deleteExpense}
+        />
 
         <PackingPanel
           items={packingForCity}
@@ -1545,45 +1559,6 @@ function App() {
             <Text style={styles.photoHint}>
               📷 照片：安装 expo-image-picker 后即可从相册添加（见 README 的 Photos 步骤）。
             </Text>
-          ) : null}
-          <View style={styles.inputLabelRow}>
-            <Text style={styles.inputLabel}>花费</Text>
-            <Text style={styles.inputMeta}>可不填 · 计入预算汇总</Text>
-          </View>
-          <TextInput
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="decimal-pad"
-            value={draftAmount}
-            onChangeText={setDraftAmount}
-            placeholder="如 380，单位元"
-            placeholderTextColor="#8a94a6"
-            style={[styles.input, styles.linkInput]}
-          />
-          {draftAmount.trim() && activeCity.members.length > 0 ? (
-            <>
-              <View style={styles.inputLabelRow}>
-                <Text style={styles.inputLabel}>谁付的</Text>
-                <Text style={styles.inputMeta}>不选则默认记录人</Text>
-              </View>
-              <View style={styles.tagRow}>
-                {activeCity.members.map((member) => {
-                  const isActive = draftPayer === member;
-
-                  return (
-                    <Pressable
-                      key={member}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: isActive }}
-                      onPress={() => setDraftPayer(isActive ? '' : member)}
-                      style={[styles.tagChip, isActive && styles.tagChipActive]}
-                    >
-                      <Text style={[styles.tagText, isActive && styles.tagTextActive]}>{member}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </>
           ) : null}
           <View style={styles.inputLabelRow}>
             <Text style={styles.inputLabel}>地点</Text>
