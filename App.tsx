@@ -68,6 +68,7 @@ import {
   formatPlanDateLabel,
   groupPlanEntriesByDate,
   summarizeCityBudget,
+  formatAmount,
   getPackingProgress,
   sortPackingItems,
   sortExpenses,
@@ -298,8 +299,12 @@ function App() {
         city,
         counts: getCountsForCity(city.id, cityState.entries),
         latestEntry: cityState.entries.find((entry) => entry.cityId === city.id),
+        expenseTotal: cityState.expenses
+          .filter((expense) => expense.cityId === city.id)
+          .reduce((sum, expense) => sum + expense.amount, 0),
+        packing: getPackingProgress(cityState.packing.filter((item) => item.cityId === city.id)),
       })),
-    [cityState.entries, cityState.cities],
+    [cityState.entries, cityState.cities, cityState.expenses, cityState.packing],
   );
 
   function openCity(cityId: string) {
@@ -514,7 +519,9 @@ function App() {
     }));
   }
 
-  function addExpense(input: { title: string; amount: number; payer: string; category: string }) {
+  type ExpenseInput = { title: string; amount: number; payer: string; category: string; date: string };
+
+  function addExpense(input: ExpenseInput) {
     const now = new Date().toISOString();
     const randomSuffix = Math.random().toString(36).slice(2, 8);
     const newExpense: Expense = {
@@ -524,6 +531,7 @@ function App() {
       amount: input.amount,
       payer: input.payer,
       category: input.category,
+      date: normalizePlanDate(input.date) || undefined,
       author: session?.user.email ?? '我',
       createdAt: now,
       updatedAt: now,
@@ -531,6 +539,28 @@ function App() {
 
     setCityState((current) => ({ ...current, expenses: [newExpense, ...current.expenses] }));
     setStorageMessage('账本已记一笔');
+  }
+
+  function updateExpense(expenseId: string, input: ExpenseInput) {
+    const now = new Date().toISOString();
+
+    setCityState((current) => ({
+      ...current,
+      expenses: current.expenses.map((expense) =>
+        expense.id === expenseId
+          ? {
+              ...expense,
+              title: input.title,
+              amount: input.amount,
+              payer: input.payer,
+              category: input.category,
+              date: normalizePlanDate(input.date) || undefined,
+              updatedAt: now,
+            }
+          : expense,
+      ),
+    }));
+    setStorageMessage('账本已更新');
   }
 
   function deleteExpense(expenseId: string) {
@@ -1157,7 +1187,7 @@ function App() {
           <UsageGuide />
 
           <View style={styles.cityGrid}>
-            {cityCards.map(({ city, counts: cityCounts, latestEntry }) => (
+            {cityCards.map(({ city, counts: cityCounts, latestEntry, expenseTotal, packing }) => (
               <Pressable
                 key={city.id}
                 accessibilityRole="button"
@@ -1177,6 +1207,18 @@ function App() {
                   <MiniStat label="行程" value={cityCounts.plan} />
                   <MiniStat label="回忆" value={cityCounts.memory} />
                 </View>
+                {expenseTotal > 0 || packing.total > 0 ? (
+                  <View style={styles.cityExtraRow}>
+                    {expenseTotal > 0 ? (
+                      <Text style={styles.cityExtraText}>账本 {formatAmount(expenseTotal)}</Text>
+                    ) : null}
+                    {packing.total > 0 ? (
+                      <Text style={styles.cityExtraText}>
+                        打包 {packing.done}/{packing.total}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
                 <Text style={styles.cityLatest} numberOfLines={2}>
                   {latestEntry ? latestEntry.title : '还没有内容，点开开始整理。'}
                 </Text>
@@ -1306,6 +1348,7 @@ function App() {
           summary={budgetSummary}
           members={activeCity.members}
           onAdd={addExpense}
+          onUpdate={updateExpense}
           onDelete={deleteExpense}
         />
 

@@ -211,40 +211,78 @@ export function ItineraryGeneratorPanel({
   );
 }
 
+type ExpenseInput = {
+  title: string;
+  amount: number;
+  payer: string;
+  category: string;
+  date: string;
+};
+
 export function ExpensePanel({
   expenses,
   summary,
   members,
   onAdd,
+  onUpdate,
   onDelete,
 }: {
   expenses: Expense[];
   summary: CityBudgetSummary;
   members: string[];
-  onAdd: (input: { title: string; amount: number; payer: string; category: string }) => void;
+  onAdd: (input: ExpenseInput) => void;
+  onUpdate: (id: string, input: ExpenseInput) => void;
   onDelete: (id: string) => void;
 }) {
+  const defaultPayer = members.includes('我') ? '我' : members[0] ?? '我';
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
-  const [payer, setPayer] = useState(() => (members.includes('我') ? '我' : members[0] ?? '我'));
+  const [payer, setPayer] = useState(defaultPayer);
   const [category, setCategory] = useState(expenseCategories[0]);
+  const [date, setDate] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const parsedAmount = normalizeAmountInput(amount);
-  const canAdd = parsedAmount !== null && parsedAmount > 0;
+  const canSave = parsedAmount !== null && parsedAmount > 0;
+
+  function resetForm() {
+    setTitle('');
+    setAmount('');
+    setPayer(defaultPayer);
+    setCategory(expenseCategories[0]);
+    setDate('');
+    setEditingId(null);
+  }
+
+  function startEdit(expense: Expense) {
+    setEditingId(expense.id);
+    setTitle(expense.title);
+    setAmount(String(expense.amount));
+    setPayer(expense.payer);
+    setCategory(expense.category);
+    setDate(expense.date ?? '');
+  }
 
   function submit() {
     if (parsedAmount === null || parsedAmount <= 0) {
       return;
     }
 
-    onAdd({
+    const input: ExpenseInput = {
       title: title.trim() || category,
       amount: parsedAmount,
       payer: payer.trim() || members[0] || '我',
       category,
-    });
-    setTitle('');
-    setAmount('');
+      date: date.trim(),
+    };
+
+    if (editingId) {
+      onUpdate(editingId, input);
+    } else {
+      onAdd(input);
+    }
+
+    resetForm();
   }
 
   return (
@@ -365,31 +403,76 @@ export function ExpensePanel({
             );
           })}
         </View>
-        <Pressable
-          accessibilityRole="button"
-          disabled={!canAdd}
-          onPress={submit}
-          style={({ pressed }) => [
-            styles.primaryButton,
-            pressed && styles.primaryButtonPressed,
-            !canAdd && styles.buttonDisabled,
-          ]}
-        >
-          <Text style={styles.primaryButtonText}>记一笔</Text>
-        </Pressable>
+        <Text style={styles.expenseFieldLabel}>日期（可不填）</Text>
+        <TextInput
+          value={date}
+          onChangeText={setDate}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="如 2026-07-04"
+          placeholderTextColor="#8a94a6"
+          style={[styles.input, styles.expenseTitleInput]}
+        />
+        {editingId ? (
+          <View style={styles.editActionRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={resetForm}
+              style={({ pressed }) => [styles.cancelEditButton, pressed && styles.secondaryButtonPressed]}
+            >
+              <Text style={styles.secondaryButtonText}>取消</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!canSave}
+              onPress={submit}
+              style={({ pressed }) => [
+                styles.saveEditButton,
+                pressed && styles.primaryButtonPressed,
+                !canSave && styles.buttonDisabled,
+              ]}
+            >
+              <Text style={styles.primaryButtonText}>保存修改</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            disabled={!canSave}
+            onPress={submit}
+            style={({ pressed }) => [
+              styles.primaryButton,
+              pressed && styles.primaryButtonPressed,
+              !canSave && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.primaryButtonText}>记一笔</Text>
+          </Pressable>
+        )}
       </View>
 
       {expenses.map((expense) => (
-        <View key={expense.id} style={styles.expenseItem}>
+        <View
+          key={expense.id}
+          style={[styles.expenseItem, editingId === expense.id && styles.expenseItemEditing]}
+        >
           <View style={styles.expenseItemMain}>
             <Text style={styles.expenseItemTitle} numberOfLines={1}>
               {expense.title}
             </Text>
             <Text style={styles.expenseItemMeta}>
-              {expense.category} · {expense.payer} 付
+              {expense.category} · {expense.payer} 付{expense.date ? ` · ${expense.date}` : ''}
             </Text>
           </View>
           <Text style={styles.expenseItemAmount}>{formatAmount(expense.amount)}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="编辑花费"
+            onPress={() => startEdit(expense)}
+            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+          >
+            <Text style={styles.packingDeleteText}>改</Text>
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="删除花费"

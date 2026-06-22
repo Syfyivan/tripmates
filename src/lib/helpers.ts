@@ -641,6 +641,14 @@ export function buildCityMarkdown({
         lines.push(`- ${transfer.from} → ${transfer.to}　${formatAmount(transfer.amount)}`);
       }
     }
+
+    lines.push('', '### 明细');
+    for (const expense of expenses) {
+      const datePrefix = expense.date ? `${expense.date} ` : '';
+      lines.push(
+        `- ${datePrefix}${expense.title}（${expense.category}）${formatAmount(expense.amount)} · ${expense.payer} 付`,
+      );
+    }
   }
 
   for (const tab of tabs) {

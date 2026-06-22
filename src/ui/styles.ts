@@ -276,6 +276,21 @@ export const styles = StyleSheet.create({
     lineHeight: 19,
     marginTop: 10,
   },
+  cityExtraRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  cityExtraText: {
+    backgroundColor: '#f1f5fb',
+    borderRadius: 8,
+    color: '#46506b',
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
   cityPanel: {
     backgroundColor: '#ffffff',
     borderColor: '#dde7f2',
@@ -1183,8 +1198,12 @@ export const styles = StyleSheet.create({
     borderTopColor: '#eef2f8',
     borderTopWidth: 1,
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
     paddingTop: 10,
+  },
+  expenseItemEditing: {
+    backgroundColor: '#f7f9fc',
+    borderRadius: 8,
   },
   expenseItemMain: {
     flex: 1,
