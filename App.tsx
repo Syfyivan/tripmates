@@ -1036,7 +1036,7 @@ function App() {
         {entry.location ? (
           <Pressable
             accessibilityRole="link"
-            onPress={() => openEntryLink(buildMapUrl(entry.location!))}
+            onPress={() => openEntryLink(buildMapUrl(entry.location!, Platform.OS))}
             style={({ pressed }) => [styles.mapLink, pressed && styles.sourceLinkPressed]}
           >
             <Text style={styles.mapLinkLabel}>📍 地点</Text>

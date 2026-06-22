@@ -226,7 +226,7 @@ export function ExpensePanel({
 }) {
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
-  const [payer, setPayer] = useState(() => members[0] ?? '我');
+  const [payer, setPayer] = useState(() => (members.includes('我') ? '我' : members[0] ?? '我'));
   const [category, setCategory] = useState(expenseCategories[0]);
 
   const parsedAmount = normalizeAmountInput(amount);
@@ -511,14 +511,32 @@ export function UsageGuide() {
   return (
     <View style={styles.guidePanel}>
       <Text style={styles.sectionLabel}>使用说明</Text>
-      <Text style={styles.guideText}>1. 首页先建城市卡片，比如新疆、广西。</Text>
-      <Text style={styles.guideText}>2. 点进城市后，把内容分到灵感、攻略、行程、回忆。</Text>
-      <Text style={styles.guideText}>3. 灵感页只收集小红书或抖音链接，保存后可以让 Codex 读取内容再整理。</Text>
-      <Text style={styles.guideText}>4. 图文或长文更容易整理地点、路线、价格和注意事项；短视频最好补一句重点。</Text>
-      <Text style={styles.guideText}>5. 灵感和攻略卡片底部可以删除；已同步内容需要登录后删除。</Text>
-      <Text style={styles.guideText}>6. 攻略和行程生成建议只由主整理人操作，朋友先负责收集和补充。</Text>
-      <Text style={styles.guideText}>7. 如果仍看到“添加到灵感”，说明还在旧版本；回到顶部检查更新或安装新版 APK。</Text>
-      <Text style={styles.guideText}>8. 登录后可以同步当前城市，再用邀请码邀请朋友加入。</Text>
+      <Text style={styles.guideText}>
+        按旅行的阶段来用：行前收集和查攻略，行前把行程排好（路上可改），路上记花费和回忆。
+      </Text>
+      <Text style={styles.guideText}>1. 首页先建城市卡片，比如新疆、广西；点进城市开始整理。</Text>
+      <Text style={styles.guideText}>
+        2. 灵感（行前）：贴小红书 / 抖音链接或写一句想去的地方，先收集起来。
+      </Text>
+      <Text style={styles.guideText}>
+        3. 攻略（行前）：关联飞书文档或写攻略；也能用「按灵感生成攻略草稿」。
+      </Text>
+      <Text style={styles.guideText}>
+        4. 行程（行前定、路上改）：用「按攻略生成行程」，填出发日期就自动排成 Day1/Day2 时间线；条目可填日期、地点，地点能一键打开地图。
+      </Text>
+      <Text style={styles.guideText}>
+        5. 回忆（路上 / 回来后）：记下当时的瞬间；照片功能稍后开。
+      </Text>
+      <Text style={styles.guideText}>
+        6. 账本（路上记）：在城市页「记一笔」——金额 + 谁付 + 分类，底部自动算 AA：谁付了多少、谁该给谁转多少。
+      </Text>
+      <Text style={styles.guideText}>7. 打包清单：出发前把要带的东西勾一勾，进度一目了然。</Text>
+      <Text style={styles.guideText}>
+        8. 每条都能编辑或删除；城市页可「导出 / 分享」把整座城市发给朋友或存进备忘录。
+      </Text>
+      <Text style={styles.guideText}>
+        9. 登录后可同步当前城市，再用邀请码邀请朋友加入（账本和打包清单暂时只存在本机）。
+      </Text>
     </View>
   );
 }

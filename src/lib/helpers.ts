@@ -680,9 +680,13 @@ export function buildCityMarkdown({
 // --- Location helpers -------------------------------------------------------
 
 // Build a maps URL from a place that is either a "lat,lng" pair or a free-text
-// name. Uses the universal Google Maps query link so it opens the maps app (or
-// the browser as a fallback) on both iOS and Android.
-export function buildMapUrl(location: string) {
+// name, picking a scheme that works on the given platform — importantly also in
+// mainland China, where Google Maps is unavailable:
+//   - iOS/macOS: Apple Maps (uses AutoNavi data in China).
+//   - Android: a geo: URI, so the OS opens whatever map app is installed
+//     (Gaode/Baidu/Tencent in China, Google elsewhere).
+//   - web/others: Google Maps query link.
+export function buildMapUrl(location: string, platform = 'android') {
   const value = location.trim();
 
   if (!value) {
@@ -692,7 +696,19 @@ export function buildMapUrl(location: string) {
   const coordMatch = value.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
   const query = coordMatch ? `${coordMatch[1]},${coordMatch[2]}` : value;
 
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  if (platform === 'ios' || platform === 'macos') {
+    return `http://maps.apple.com/?q=${encodeURIComponent(query)}`;
+  }
+
+  if (platform === 'web' || platform === 'windows') {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  }
+
+  if (coordMatch) {
+    return `geo:${coordMatch[1]},${coordMatch[2]}?q=${encodeURIComponent(query)}`;
+  }
+
+  return `geo:0,0?q=${encodeURIComponent(value)}`;
 }
 
 // --- Packing helpers --------------------------------------------------------
