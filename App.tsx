@@ -33,6 +33,8 @@ import {
   signOut,
   subscribeToAuthChanges,
 } from './src/services/citySync';
+import { syncCityLedgerAndPacking } from './src/services/ledgerPackingSync';
+import type { LedgerSyncStatus } from './src/services/ledgerPackingSync';
 import { loadLocalCityState, saveLocalCityState } from './src/storage/localCityStore';
 import {
   loadAiConfig,
@@ -111,6 +113,9 @@ function App() {
     isSupabaseConfigured ? 'Supabase 已准备连接' : '本地模式',
   );
   const [isRemoteBusy, setIsRemoteBusy] = useState(false);
+  // Cloud status for the ledger + packing tables specifically. 'unknown' until
+  // the first sync tells us whether the R3 DB upgrade has been applied.
+  const [ledgerSyncStatus, setLedgerSyncStatus] = useState<LedgerSyncStatus | 'unknown'>('unknown');
   const [draftTitle, setDraftTitle] = useState('');
   const [draftNote, setDraftNote] = useState('');
   const [draftUrl, setDraftUrl] = useState('');
@@ -657,10 +662,25 @@ function App() {
   }
 
   function deletePackingItem(itemId: string) {
-    setCityState((current) => ({
-      ...current,
-      packing: current.packing.filter((item) => item.id !== itemId),
-    }));
+    setCityState((current) => {
+      const target = current.packing.find((item) => item.id === itemId);
+
+      return {
+        ...current,
+        packing: current.packing.filter((item) => item.id !== itemId),
+        deletions: target
+          ? [
+              ...current.deletions,
+              {
+                id: target.id,
+                scope: 'packing' as const,
+                cityId: target.cityId,
+                deletedAt: new Date().toISOString(),
+              },
+            ]
+          : current.deletions,
+      };
+    });
   }
 
   function addPackingItems(labels: string[]) {
@@ -815,10 +835,27 @@ function App() {
   }
 
   function deleteExpense(expenseId: string) {
-    setCityState((current) => ({
-      ...current,
-      expenses: current.expenses.filter((expense) => expense.id !== expenseId),
-    }));
+    setCityState((current) => {
+      const target = current.expenses.find((expense) => expense.id === expenseId);
+
+      return {
+        ...current,
+        expenses: current.expenses.filter((expense) => expense.id !== expenseId),
+        // Record a tombstone so the deletion propagates to the cloud on the next
+        // sync instead of the row resurrecting from a remote pull.
+        deletions: target
+          ? [
+              ...current.deletions,
+              {
+                id: target.id,
+                scope: 'expense' as const,
+                cityId: target.cityId,
+                deletedAt: new Date().toISOString(),
+              },
+            ]
+          : current.deletions,
+      };
+    });
   }
 
   async function handleShareCity() {
@@ -1233,8 +1270,19 @@ function App() {
 
     try {
       const syncedState = await syncActiveCity(cityState, session);
-      setCityState(syncedState);
-      setRemoteMessage('已与共享空间双向同步');
+      const ledger = await syncCityLedgerAndPacking(syncedState, session);
+      setCityState(ledger.state);
+
+      if (ledger.status === 'local') {
+        setLedgerSyncStatus('local');
+        setRemoteMessage('条目已同步 · 账本与打包为本地模式（需升级数据库）');
+      } else if (ledger.status === 'error') {
+        // Entries synced fine; ledger hit a transient error, keep last status.
+        setRemoteMessage('已同步条目 · 账本与打包稍后重试');
+      } else {
+        setLedgerSyncStatus('synced');
+        setRemoteMessage('已与共享空间双向同步');
+      }
     } catch (error) {
       setCityState((current) => ({
         ...current,
@@ -1290,12 +1338,12 @@ function App() {
     setRemoteMessage('正在加入城市');
 
     try {
-      const remoteCity = await joinCityByInvite(code);
+      const selfName = session.user.email ?? '';
+      const remoteCity = await joinCityByInvite(code, selfName);
 
       // Auto-add the joiner to the city's member roster so AA split (which is
-      // driven by members) counts them. Non-owners can't persist member_names
-      // remotely under RLS, so this merge is applied to the local copy.
-      const selfName = session.user.email ?? '';
+      // driven by members) counts them. The R3 RPC also persists this remotely;
+      // the local merge covers pre-R3 databases where the RPC ignores the name.
       const joinedCity =
         selfName && !remoteCity.city.members.includes(selfName)
           ? { ...remoteCity.city, members: [...remoteCity.city.members, selfName] }
@@ -1311,6 +1359,7 @@ function App() {
         ],
         packing: current.packing,
         expenses: current.expenses,
+        deletions: current.deletions,
       }));
       setInviteCode('');
       setCodexExport(null);
@@ -1709,6 +1758,13 @@ function App() {
           {session ? (
             <>
               <Text style={styles.codexExportText}>已登录 · {session.user.email}</Text>
+              <Text style={styles.codexExportText}>
+                {ledgerSyncStatus === 'synced'
+                  ? '账本与打包：已上云'
+                  : ledgerSyncStatus === 'local'
+                    ? '账本与打包：本地模式（需在 Supabase 执行数据库升级 SQL）'
+                    : '账本与打包：同步后确认云端状态'}
+              </Text>
               <View style={styles.actionRow}>
                 <Pressable
                   accessibilityRole="button"

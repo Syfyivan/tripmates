@@ -68,13 +68,28 @@ export type CitySpace = {
   remoteId?: string;
 };
 
+// Which shared collection a tombstone belongs to.
+export type SyncScope = 'expense' | 'packing';
+
+// A local tombstone recording that a ledger/packing row was deleted. Kept until
+// the deletion has been pushed to the cloud as a deleted_at tombstone, so an
+// offline delete still propagates on the next sync instead of resurrecting.
+export type Deletion = {
+  id: string;
+  scope: SyncScope;
+  cityId: string;
+  deletedAt: string;
+};
+
 export type LocalCityState = {
   version: 6;
   activeCityId: string;
   cities: CitySpace[];
   entries: CityEntry[];
-  // Per-city packing checklists. Local-first; not yet synced to Supabase.
+  // Per-city packing checklists. Synced to Supabase when the DB is upgraded.
   packing: PackingItem[];
-  // Per-city money ledger. Local-first; not yet synced to Supabase.
+  // Per-city money ledger. Synced to Supabase when the DB is upgraded.
   expenses: Expense[];
+  // Pending ledger/packing deletions awaiting a cloud tombstone push.
+  deletions: Deletion[];
 };

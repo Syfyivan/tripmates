@@ -219,4 +219,5 @@ export const defaultLocalState: LocalCityState = {
   entries: seedEntries,
   packing: seedPacking,
   expenses: seedExpenses,
+  deletions: [],
 };

@@ -1,11 +1,21 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { defaultLocalState } from '../data/seed';
-import { CityEntry, CitySpace, EntryKind, Expense, LocalCityState, PackingItem } from '../types';
+import {
+  CityEntry,
+  CitySpace,
+  Deletion,
+  EntryKind,
+  Expense,
+  LocalCityState,
+  PackingItem,
+  SyncScope,
+} from '../types';
 
 const LOCAL_STATE_KEY = 'tripmates:v3:city-library-state';
 
 const ENTRY_KINDS: EntryKind[] = ['idea', 'guide', 'plan', 'memory'];
+const SYNC_SCOPES: SyncScope[] = ['expense', 'packing'];
 const SYNC_STATUSES: CityEntry['syncStatus'][] = ['local', 'synced', 'error'];
 
 export async function loadLocalCityState(): Promise<LocalCityState> {
@@ -59,6 +69,14 @@ function migrateLocalCityState(parsed: Partial<LocalCityState>): LocalCityState 
         .filter((item): item is Expense => item !== null && cityIds.has(item.cityId))
     : [];
 
+  // Deletions were added with cloud ledger/packing sync, so older saved states
+  // won't have the array at all.
+  const deletions = Array.isArray(parsed.deletions)
+    ? parsed.deletions
+        .map((item) => normalizeDeletion(item))
+        .filter((item): item is Deletion => item !== null && cityIds.has(item.cityId))
+    : [];
+
   const activeCityId =
     typeof parsed.activeCityId === 'string' && cityIds.has(parsed.activeCityId)
       ? parsed.activeCityId
@@ -71,6 +89,24 @@ function migrateLocalCityState(parsed: Partial<LocalCityState>): LocalCityState 
     entries,
     packing,
     expenses,
+    deletions,
+  };
+}
+
+function normalizeDeletion(raw: unknown): Deletion | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.cityId !== 'string') {
+    return null;
+  }
+
+  if (!SYNC_SCOPES.includes(raw.scope as SyncScope)) {
+    return null;
+  }
+
+  return {
+    id: raw.id,
+    cityId: raw.cityId,
+    scope: raw.scope as SyncScope,
+    deletedAt: asString(raw.deletedAt, new Date().toISOString()),
   };
 }
 

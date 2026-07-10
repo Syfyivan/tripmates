@@ -10,6 +10,8 @@ type RemoteCityRow = {
   date_range: string;
   invite_code: string;
   member_names: string[] | null;
+  start_date?: string | null;
+  end_date?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -274,15 +276,36 @@ export async function syncActiveCity(state: LocalCityState, session: Session) {
   };
 }
 
-export async function joinCityByInvite(inviteCode: string) {
+export async function joinCityByInvite(inviteCode: string, memberName?: string) {
   const client = requireSupabase();
   const code = inviteCode.trim().toUpperCase();
-  const { data: joinedCityId, error: joinError } = await client.rpc('join_city_by_invite', {
+  const nickname = memberName?.trim();
+
+  // Preferred path: the R3 RPC also appends the joiner's nickname to
+  // cities.member_names so they land in the AA split roster. Older databases
+  // only have the single-argument version, so fall back to it (the caller still
+  // merges the name into the local copy either way).
+  let joinedCityId: unknown;
+
+  const primary = await client.rpc('join_city_by_invite', {
     invite_code_input: code,
+    member_name_input: nickname && nickname.length > 0 ? nickname : null,
   });
 
-  if (joinError) {
-    throw joinError;
+  if (primary.error) {
+    if (isMissingFunctionSignatureError(primary.error)) {
+      const fallback = await client.rpc('join_city_by_invite', { invite_code_input: code });
+
+      if (fallback.error) {
+        throw fallback.error;
+      }
+
+      joinedCityId = fallback.data;
+    } else {
+      throw primary.error;
+    }
+  } else {
+    joinedCityId = primary.data;
   }
 
   if (typeof joinedCityId !== 'string') {
@@ -290,6 +313,26 @@ export async function joinCityByInvite(inviteCode: string) {
   }
 
   return fetchRemoteCity(joinedCityId);
+}
+
+// The two-argument RPC is missing (pre-R3 DB): PostgREST can't find the overload
+// and reports PGRST202. Fall back to the legacy single-argument signature.
+function isMissingFunctionSignatureError(error: {
+  message?: string;
+  details?: string;
+  hint?: string;
+  code?: string;
+}) {
+  if (error.code === 'PGRST202') {
+    return true;
+  }
+
+  const text = `${error.message ?? ''} ${error.details ?? ''} ${error.hint ?? ''}`.toLowerCase();
+
+  return (
+    text.includes('member_name_input') ||
+    (text.includes('join_city_by_invite') && text.includes('function'))
+  );
 }
 
 export async function deleteCityEntry(entry: CityEntry) {
@@ -336,14 +379,37 @@ export async function createCodexExport(cityId: string) {
 
 async function fetchRemoteCity(cityId: string) {
   const client = requireSupabase();
-  const { data: city, error: cityError } = await client
-    .from('cities')
-    .select('id,title,destination,date_range,invite_code,member_names,created_at,updated_at')
-    .eq('id', cityId)
-    .single<RemoteCityRow>();
+  // Trip dates were added in R3; older databases lack the columns, so retry
+  // without them when the wider select fails on a missing column.
+  const columnTiers = [
+    'id,title,destination,date_range,invite_code,member_names,start_date,end_date,created_at,updated_at',
+    'id,title,destination,date_range,invite_code,member_names,created_at,updated_at',
+  ];
 
-  if (cityError) {
-    throw cityError;
+  let city: RemoteCityRow | null = null;
+  let lastError: { message?: string; details?: string; hint?: string; code?: string } | null = null;
+
+  for (const columns of columnTiers) {
+    const { data, error } = await client
+      .from('cities')
+      .select(columns)
+      .eq('id', cityId)
+      .single<RemoteCityRow>();
+
+    if (!error) {
+      city = data;
+      break;
+    }
+
+    lastError = error;
+
+    if (!isMissingColumnError(error, ['start_date', 'end_date'])) {
+      throw error;
+    }
+  }
+
+  if (!city) {
+    throw lastError ?? new Error('没有找到城市空间。');
   }
 
   const entries = await fetchRemoteEntries(cityId);
@@ -395,6 +461,8 @@ function mapRemoteCity(row: RemoteCityRow): CitySpace {
     dateRange: row.date_range,
     inviteCode: row.invite_code,
     members: row.member_names ?? [],
+    startDate: row.start_date ?? undefined,
+    endDate: row.end_date ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
