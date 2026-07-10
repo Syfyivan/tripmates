@@ -1,11 +1,10 @@
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Updates from 'expo-updates';
 import {
   ActivityIndicator,
   Alert,
   AppState,
-  Image,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -43,12 +42,13 @@ import {
   isAiConfigUsable,
 } from './src/services/ai';
 import type { AiConfig, ProbeResult } from './src/services/ai';
-import { parseExpenseFromText, generatePackingList } from './src/services/aiFeatures';
+import { parseExpenseFromText, generatePackingList, suggestDayActivities } from './src/services/aiFeatures';
 import type { ParsedExpense, PackingSuggestion } from './src/services/aiFeatures';
 import { getCityWeather, summarizeWeatherForPrompt } from './src/services/weather';
 import type { DailyWeather } from './src/services/weather';
+import { loadNickname, saveNickname } from './src/services/profile';
 import { EntryKind, LocalCityState, CityEntry, CitySpace, Expense, PackingItem } from './src/types';
-import { tabs, tags, kindLabels, syncLabels, expenseCategories } from './src/constants';
+import { tabs, tags, kindLabels, expenseCategories } from './src/constants';
 import type { UpdateStatus, CodexExportState } from './src/constants';
 import { styles } from './src/ui/styles';
 import {
@@ -61,11 +61,15 @@ import {
   ExpensePanel,
   PackingPanel,
   CityEditor,
+  EntryCard,
   AiSettingsPanel,
+  NicknamePanel,
+  DaySuggestPanel,
   Stat,
   MiniStat,
   UsageGuide,
 } from './src/ui/components';
+import type { DaySuggestion } from './src/ui/components';
 import {
   getComposerTitle,
   getEmptyStateText,
@@ -86,6 +90,10 @@ import {
   formatPlanDateLabel,
   groupPlanEntriesByDate,
   checkItinerary,
+  extractTimeRanges,
+  clockToMinutes,
+  resolveDisplayName,
+  pushDeletion,
   summarizeCityBudget,
   formatAmount,
   getPackingProgress,
@@ -95,8 +103,6 @@ import {
   getLocalDateIso,
   getCityTripDays,
   getCityDateRangeLabel,
-  buildMapUrl,
-  clipText,
   buildCityMarkdown,
 } from './src/lib/helpers';
 import { isOtaUpdateRuntimeAvailable, getInitialUpdateMessage } from './src/lib/updates';
@@ -139,6 +145,7 @@ function App() {
   const [inviteCode, setInviteCode] = useState('');
   const [aiConfig, setAiConfig] = useState<AiConfig | null>(null);
   const [aiAvailable, setAiAvailable] = useState(false);
+  const [nickname, setNickname] = useState('');
   const [weather, setWeather] = useState<DailyWeather[] | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>(
     isOtaUpdateRuntimeAvailable() ? 'idle' : 'unsupported',
@@ -221,6 +228,25 @@ function App() {
           setAiConfig(null);
           setAiAvailable(false);
         }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    loadNickname()
+      .then((stored) => {
+        if (isMounted) {
+          setNickname(stored);
+        }
+      })
+      .catch(() => {
+        // A failed read just leaves the nickname empty; display falls back to
+        // the email prefix, so there is nothing to surface to the user.
       });
 
     return () => {
@@ -346,6 +372,22 @@ function App() {
     [entriesForCity],
   );
 
+  // Distinct scheduled day dates (YYYY-MM-DD), sorted — quick-pick targets for
+  // the AI day-suggestion panel.
+  const planDayDates = useMemo(() => {
+    const dates = new Set<string>();
+
+    for (const entry of planEntriesForCity) {
+      const date = entry.date ? normalizePlanDate(entry.date) : '';
+
+      if (date) {
+        dates.add(date);
+      }
+    }
+
+    return Array.from(dates).sort();
+  }, [planEntriesForCity]);
+
   // Local-only itinerary reflection: overlaps, over-full days, out-of-window
   // dates, empty gap days. Surfaced as an ignorable banner on the plan tab.
   const itineraryIssues = useMemo(
@@ -376,6 +418,13 @@ function App() {
   const packingProgress = useMemo(() => getPackingProgress(packingForCity), [packingForCity]);
 
   const activeTripStatus = getTripStatus(activeCity, getLocalDateIso());
+
+  // Preferred name for the current user: nickname, else the email prefix, else
+  // '我'. Used for new joins, ledger/packing authorship, and the member roster.
+  const selfDisplayName = useMemo(
+    () => resolveDisplayName(nickname, session?.user.email ?? ''),
+    [nickname, session],
+  );
 
   // Open-Meteo forecast for the active city. Resolved by city name (cached), and
   // silently hidden on any failure — no key, no native deps, OTA-friendly.
@@ -462,7 +511,7 @@ function App() {
       destination: destination || '待整理',
       dateRange: '城市资料库',
       inviteCode,
-      members: [session?.user.email ?? '我'],
+      members: [selfDisplayName],
       createdAt: now,
       updatedAt: now,
     };
@@ -519,7 +568,7 @@ function App() {
     setEditingEntryId(null);
   }
 
-  function startEditEntry(entry: CityEntry) {
+  const startEditEntry = useCallback((entry: CityEntry) => {
     setActiveTab(entry.kind);
     setEditingEntryId(entry.id);
     setDraftTitle(entry.title);
@@ -530,7 +579,7 @@ function App() {
     setDraftLocation(entry.location ?? '');
     setDraftTag(entry.tag);
     setStorageMessage(`正在编辑${kindLabels[entry.kind]}，改完点保存`);
-  }
+  }, []);
 
   function cancelEdit() {
     resetDraft();
@@ -612,7 +661,7 @@ function App() {
           date: planDate || undefined,
           location,
           tag: draftTag,
-          author: session?.user.email ?? '我',
+          author: selfDisplayName,
           meta: '刚刚添加',
           createdAt: now,
           updatedAt: now,
@@ -640,7 +689,7 @@ function App() {
       cityId: activeCity.id,
       label,
       done: false,
-      author: session?.user.email ?? '我',
+      author: selfDisplayName,
       createdAt: now,
       updatedAt: now,
     };
@@ -650,7 +699,7 @@ function App() {
     setStorageMessage('打包清单已添加一项');
   }
 
-  function togglePackingItem(itemId: string) {
+  const togglePackingItem = useCallback((itemId: string) => {
     const now = new Date().toISOString();
 
     setCityState((current) => ({
@@ -659,9 +708,9 @@ function App() {
         item.id === itemId ? { ...item, done: !item.done, updatedAt: now } : item,
       ),
     }));
-  }
+  }, []);
 
-  function deletePackingItem(itemId: string) {
+  const deletePackingItem = useCallback((itemId: string) => {
     setCityState((current) => {
       const target = current.packing.find((item) => item.id === itemId);
 
@@ -669,19 +718,16 @@ function App() {
         ...current,
         packing: current.packing.filter((item) => item.id !== itemId),
         deletions: target
-          ? [
-              ...current.deletions,
-              {
-                id: target.id,
-                scope: 'packing' as const,
-                cityId: target.cityId,
-                deletedAt: new Date().toISOString(),
-              },
-            ]
+          ? pushDeletion(current.deletions, {
+              id: target.id,
+              scope: 'packing' as const,
+              cityId: target.cityId,
+              deletedAt: new Date().toISOString(),
+            })
           : current.deletions,
       };
     });
-  }
+  }, []);
 
   function addPackingItems(labels: string[]) {
     const now = new Date().toISOString();
@@ -708,7 +754,7 @@ function App() {
           cityId: activeCity.id,
           label,
           done: false,
-          author: session?.user.email ?? '我',
+          author: selfDisplayName,
           createdAt: now,
           updatedAt: now,
         });
@@ -721,7 +767,19 @@ function App() {
       return { ...current, packing: [...additions, ...current.packing] };
     });
 
-    setStorageMessage('已把 AI 清单合并进打包');
+    setStorageMessage('已合并进打包清单');
+  }
+
+  async function handleSaveNickname(value: string) {
+    const trimmed = value.trim();
+
+    try {
+      await saveNickname(trimmed);
+      setNickname(trimmed);
+      setStorageMessage(trimmed ? `昵称已设为「${trimmed}」` : '已清除昵称，改用邮箱前缀');
+    } catch {
+      setStorageMessage('昵称保存失败');
+    }
   }
 
   async function handleSaveAiConfig(input: { baseUrl: string; model: string; apiKey: string }) {
@@ -790,6 +848,106 @@ function App() {
     });
   }
 
+  async function handleAiSuggestDay(dateIso: string): Promise<DaySuggestion[]> {
+    if (!isAiConfigUsable(aiConfig)) {
+      return [];
+    }
+
+    const normalized = normalizePlanDate(dateIso) || dateIso;
+    const dayEntries = planEntriesForCity.filter(
+      (entry) => entry.date && normalizePlanDate(entry.date) === normalized,
+    );
+
+    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const parsed = new Date(`${normalized}T00:00:00`);
+    const weekdayLabel = Number.isNaN(parsed.getTime()) ? undefined : weekdays[parsed.getDay()];
+
+    const suggestions = await suggestDayActivities(aiConfig, {
+      cityName: activeCity.title.trim() || activeCity.destination.trim(),
+      dateIso: normalized,
+      weekdayLabel,
+      weatherSummary: weather && weather.length > 0 ? summarizeWeatherForPrompt(weather) : undefined,
+      guideTitles: guideEntries.map((entry) => entry.title).filter((title) => title.trim()),
+      scheduledItems: dayEntries.map((entry) => ({ title: entry.title, note: entry.note })),
+    });
+
+    // Local reflection (R2 checkItinerary building block): flag any suggestion
+    // whose start time falls inside a time range already scheduled that day.
+    const scheduledRanges = dayEntries.flatMap((entry) =>
+      extractTimeRanges(`${entry.title} ${entry.note}`),
+    );
+
+    return suggestions.map((item) => {
+      const minutes = clockToMinutes(item.time);
+      const conflict =
+        minutes !== null && scheduledRanges.some((range) => minutes >= range.start && minutes < range.end);
+      return { ...item, conflict };
+    });
+  }
+
+  function adoptDaySuggestions(dateIso: string, items: DaySuggestion[]) {
+    const normalized = normalizePlanDate(dateIso) || dateIso;
+
+    if (items.length === 0) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const baseTime = Date.now();
+
+    setCityState((current) => {
+      // Dedupe against titles already scheduled that day so re-suggested items
+      // (e.g. an activity the model echoed back) don't create duplicates.
+      const existingTitles = new Set(
+        current.entries
+          .filter(
+            (entry) =>
+              entry.cityId === activeCity.id &&
+              entry.kind === 'plan' &&
+              entry.date &&
+              normalizePlanDate(entry.date) === normalized,
+          )
+          .map((entry) => entry.title.trim().toLowerCase()),
+      );
+
+      const additions: CityEntry[] = [];
+
+      for (const item of items) {
+        const title = item.title.trim();
+        const key = title.toLowerCase();
+
+        if (!title || existingTitles.has(key)) {
+          continue;
+        }
+
+        existingTitles.add(key);
+        additions.push({
+          id: `plan-${baseTime}-${additions.length}-${Math.random().toString(36).slice(2, 6)}`,
+          cityId: activeCity.id,
+          kind: 'plan',
+          title,
+          note: item.time ? `${item.time} ${item.note}`.trim() : item.note,
+          date: normalized,
+          tag: '景点',
+          author: selfDisplayName,
+          meta: 'AI 建议',
+          createdAt: now,
+          updatedAt: now,
+          syncStatus: 'local',
+        });
+      }
+
+      if (additions.length === 0) {
+        return current;
+      }
+
+      return { ...current, entries: [...additions, ...current.entries] };
+    });
+
+    setActiveTab('plan');
+    setStorageMessage('已把 AI 建议加入当天行程');
+  }
+
   type ExpenseInput = { title: string; amount: number; payer: string; category: string; date: string };
 
   function addExpense(input: ExpenseInput) {
@@ -803,7 +961,7 @@ function App() {
       payer: input.payer,
       category: input.category,
       date: normalizePlanDate(input.date) || undefined,
-      author: session?.user.email ?? '我',
+      author: selfDisplayName,
       createdAt: now,
       updatedAt: now,
     };
@@ -834,7 +992,7 @@ function App() {
     setStorageMessage('账本已更新');
   }
 
-  function deleteExpense(expenseId: string) {
+  const deleteExpense = useCallback((expenseId: string) => {
     setCityState((current) => {
       const target = current.expenses.find((expense) => expense.id === expenseId);
 
@@ -842,21 +1000,19 @@ function App() {
         ...current,
         expenses: current.expenses.filter((expense) => expense.id !== expenseId),
         // Record a tombstone so the deletion propagates to the cloud on the next
-        // sync instead of the row resurrecting from a remote pull.
+        // sync instead of the row resurrecting from a remote pull. Bounded FIFO
+        // per city so permanent local mode can't grow the list without limit.
         deletions: target
-          ? [
-              ...current.deletions,
-              {
-                id: target.id,
-                scope: 'expense' as const,
-                cityId: target.cityId,
-                deletedAt: new Date().toISOString(),
-              },
-            ]
+          ? pushDeletion(current.deletions, {
+              id: target.id,
+              scope: 'expense' as const,
+              cityId: target.cityId,
+              deletedAt: new Date().toISOString(),
+            })
           : current.deletions,
       };
     });
-  }
+  }, []);
 
   async function handleShareCity() {
     const markdown = buildCityMarkdown({
@@ -973,7 +1129,7 @@ function App() {
           title: `${activeCity.title} 每日攻略草稿`,
           note: guideNote,
           tag: '景点',
-          author: session?.user.email ?? '我',
+          author: selfDisplayName,
           meta: `由 ${ideaEntries.length} 条灵感生成`,
           createdAt: now,
           updatedAt: now,
@@ -1012,7 +1168,7 @@ function App() {
       note: draft.note,
       date: draft.date,
       tag: '交通',
-      author: session?.user.email ?? '我',
+      author: selfDisplayName,
       meta: `由 ${guideEntries.length} 条攻略生成`,
       createdAt: now,
       updatedAt: now,
@@ -1027,21 +1183,21 @@ function App() {
     );
   }
 
-  async function openEntryLink(sourceUrl: string) {
+  const openEntryLink = useCallback(async (sourceUrl: string) => {
     try {
       await Linking.openURL(sourceUrl);
     } catch {
       setStorageMessage('链接打开失败');
     }
-  }
+  }, []);
 
-  function confirmDeleteEntry(entry: CityEntry) {
+  const confirmDeleteEntry = useCallback((entry: CityEntry) => {
     if (!isDeletableEntryKind(entry.kind)) {
       return;
     }
 
     setPendingDeleteEntry(entry);
-  }
+  }, []);
 
   function cancelPendingDelete() {
     setPendingDeleteEntry(null);
@@ -1338,7 +1494,10 @@ function App() {
     setRemoteMessage('正在加入城市');
 
     try {
-      const selfName = session.user.email ?? '';
+      // Prefer the nickname (falling back to the email prefix) both for the RPC
+      // that appends to cities.member_names and for the local roster merge, so
+      // joined friends show up in the AA split as a name, not a raw email.
+      const selfName = selfDisplayName;
       const remoteCity = await joinCityByInvite(code, selfName);
 
       // Auto-add the joiner to the city's member roster so AA split (which is
@@ -1373,109 +1532,19 @@ function App() {
     }
   }
 
-  function renderEntryCard(entry: CityEntry) {
-    const canDeleteEntry = isDeletableEntryKind(entry.kind);
-
-    return (
-      <View key={entry.id} style={styles.entryCard}>
-        <View style={styles.entryTopRow}>
-          <View style={styles.entryTag}>
-            <Text style={styles.entryTagText}>{entry.tag}</Text>
-          </View>
-          <View
-            style={[
-              styles.syncBadge,
-              entry.syncStatus === 'synced' && styles.syncBadgeSynced,
-              entry.syncStatus === 'error' && styles.syncBadgeError,
-            ]}
-          >
-            <Text
-              style={[
-                styles.syncBadgeText,
-                entry.syncStatus === 'synced' && styles.syncBadgeTextSynced,
-                entry.syncStatus === 'error' && styles.syncBadgeTextError,
-              ]}
-            >
-              {syncLabels[entry.syncStatus]}
-            </Text>
-          </View>
-        </View>
-        <Text style={styles.entryTitle}>{entry.title}</Text>
-        <Text style={styles.entryNote}>{entry.note}</Text>
-        {entry.photos && entry.photos.length > 0 ? (
-          <View style={styles.photoThumbRow}>
-            {entry.photos.map((uri) => (
-              <Image key={uri} source={{ uri }} style={styles.photoThumb} />
-            ))}
-          </View>
-        ) : null}
-        {entry.location ? (
-          <Pressable
-            accessibilityRole="link"
-            onPress={() => openEntryLink(buildMapUrl(entry.location!, Platform.OS))}
-            style={({ pressed }) => [styles.mapLink, pressed && styles.sourceLinkPressed]}
-          >
-            <Text style={styles.mapLinkLabel}>📍 地点</Text>
-            <Text style={styles.mapLinkText} numberOfLines={1}>
-              {clipText(entry.location, 24)} · 在地图打开
-            </Text>
-          </Pressable>
-        ) : null}
-        {entry.sourceUrl ? (
-          <Pressable
-            accessibilityRole="link"
-            onPress={() => openEntryLink(entry.sourceUrl!)}
-            style={({ pressed }) => [styles.sourceLink, pressed && styles.sourceLinkPressed]}
-          >
-            <Text style={styles.sourceLinkLabel}>来源</Text>
-            <Text style={styles.sourceLinkText} numberOfLines={1}>
-              {getLinkSourceName(entry.sourceUrl)} · 打开链接
-            </Text>
-          </Pressable>
-        ) : null}
-        {entry.aiSummary ? (
-          <View style={styles.aiSummaryBox}>
-            <Text style={styles.aiSummaryLabel}>整理备注</Text>
-            <Text style={styles.aiSummaryText}>{entry.aiSummary}</Text>
-          </View>
-        ) : null}
-        <View style={styles.entryBottomRow}>
-          <Text style={styles.entryAuthor}>由 {entry.author} 添加</Text>
-          <View style={styles.entryMetaActions}>
-            <Text style={styles.entryMeta}>{entry.meta}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`编辑${kindLabels[entry.kind]}`}
-              disabled={isRemoteBusy}
-              onPress={() => startEditEntry(entry)}
-              style={({ pressed }) => [
-                styles.editEntryButton,
-                pressed && styles.secondaryButtonPressed,
-                isRemoteBusy && styles.buttonDisabled,
-              ]}
-            >
-              <Text style={styles.editEntryText}>编辑</Text>
-            </Pressable>
-            {canDeleteEntry ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`删除${kindLabels[entry.kind]}`}
-                disabled={isRemoteBusy}
-                onPress={() => confirmDeleteEntry(entry)}
-                style={({ pressed }) => [
-                  styles.deleteEntryButton,
-                  pressed && styles.deleteEntryButtonPressed,
-                  isRemoteBusy && styles.buttonDisabled,
-                ]}
-              >
-                <Text style={styles.deleteEntryText}>删除</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-      </View>
-    );
-  }
+  const renderEntryCard = useCallback(
+    (entry: CityEntry) => (
+      <EntryCard
+        key={entry.id}
+        entry={entry}
+        isBusy={isRemoteBusy}
+        onOpenLink={openEntryLink}
+        onEdit={startEditEntry}
+        onDelete={confirmDeleteEntry}
+      />
+    ),
+    [isRemoteBusy, openEntryLink, startEditEntry, confirmDeleteEntry],
+  );
 
   if (!isHydrated) {
     return (
@@ -1531,6 +1600,13 @@ function App() {
           </View>
 
           <UsageGuide />
+
+          <NicknamePanel
+            key={nickname}
+            nickname={nickname}
+            emailPrefix={session?.user.email ? session.user.email.split('@')[0] : ''}
+            onSave={handleSaveNickname}
+          />
 
           <AiSettingsPanel
             key={aiConfig?.baseUrl ?? 'ai-unconfigured'}
@@ -1723,6 +1799,7 @@ function App() {
           expenses={expensesForCity}
           summary={budgetSummary}
           members={activeCity.members}
+          selfName={selfDisplayName}
           onAdd={addExpense}
           onUpdate={updateExpense}
           onDelete={deleteExpense}
@@ -1965,6 +2042,16 @@ function App() {
           <ItineraryCheckBanner
             issues={itineraryIssues}
             onDismiss={() => setItineraryChecksDismissed(true)}
+          />
+        ) : null}
+
+        {activeTab === 'plan' && aiAvailable ? (
+          <DaySuggestPanel
+            key={activeCity.id}
+            defaultDate={planDayDates[0] ?? activeCity.startDate ?? ''}
+            dayOptions={planDayDates}
+            onSuggest={handleAiSuggestDay}
+            onAdopt={adoptDaySuggestions}
           />
         ) : null}
 

@@ -1653,4 +1653,56 @@ export const styles = StyleSheet.create({
   aiSuggestChipTextActive: {
     color: '#2f4a75',
   },
+  daySuggestRow: {
+    alignItems: 'flex-start',
+    backgroundColor: '#f0f3f8',
+    borderColor: '#f0f3f8',
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    padding: 10,
+  },
+  daySuggestRowActive: {
+    backgroundColor: '#e3edfb',
+    borderColor: '#2f4a75',
+  },
+  daySuggestCheck: {
+    alignItems: 'center',
+    borderColor: '#c2cbdb',
+    borderRadius: 6,
+    borderWidth: 2,
+    height: 20,
+    justifyContent: 'center',
+    marginTop: 1,
+    width: 20,
+  },
+  daySuggestCheckOn: {
+    backgroundColor: '#4A90D9',
+    borderColor: '#4A90D9',
+  },
+  daySuggestCheckMark: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  daySuggestBody: {
+    flex: 1,
+    gap: 2,
+  },
+  daySuggestTitle: {
+    color: '#152033',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  daySuggestNote: {
+    color: '#526071',
+    fontSize: 13,
+  },
+  daySuggestConflict: {
+    color: '#b5462f',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 2,
+  },
 });

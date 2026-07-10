@@ -13,12 +13,21 @@ create table if not exists public.cities (
   title text not null,
   destination text not null default '',
   date_range text not null default '',
+  -- Optional real trip dates (YYYY-MM-DD text) so joiners see the countdown /
+  -- day-of-trip status. Stored as text to match the client's canonical format.
+  start_date text,
+  end_date text,
   invite_code text not null unique,
   member_names text[] not null default '{}',
   owner_id uuid not null references auth.users(id) on delete cascade,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Ensure the trip-date columns exist on databases created before they were
+-- added to the table definition above (keeps this file re-runnable everywhere).
+alter table public.cities add column if not exists start_date text;
+alter table public.cities add column if not exists end_date text;
 
 create table if not exists public.city_members (
   city_id text not null references public.cities(id) on delete cascade,
@@ -46,6 +55,43 @@ create table if not exists public.city_entries (
   updated_at timestamptz not null default now()
 );
 
+-- Shared money ledger. Mirrors city_entries: text id (the client's locally
+-- generated id doubles as the remote PK), member-gated RLS, and last-write-wins
+-- keyed on the client-sent updated_at. Deletions use a deleted_at tombstone so
+-- every member converges on real deletions instead of guessing from absence.
+create table if not exists public.city_expenses (
+  id text primary key,
+  city_id text not null references public.cities(id) on delete cascade,
+  title text not null default '',
+  amount_cents bigint not null default 0,
+  currency text not null default 'CNY',
+  note text,
+  category text not null default '',
+  payer text not null default '',
+  participants jsonb not null default '[]'::jsonb,
+  expense_date text,
+  author_name text not null default '',
+  created_by uuid references auth.users(id) on delete set null,
+  deleted_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Shared packing checklist. Same conventions as city_expenses.
+create table if not exists public.city_packing_items (
+  id text primary key,
+  city_id text not null references public.cities(id) on delete cascade,
+  label text not null default '',
+  category text,
+  checked boolean not null default false,
+  assignee text,
+  author_name text not null default '',
+  created_by uuid references auth.users(id) on delete set null,
+  deleted_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.codex_exports (
   id uuid primary key default gen_random_uuid(),
   city_id text not null references public.cities(id) on delete cascade,
@@ -60,10 +106,21 @@ alter table public.profiles enable row level security;
 alter table public.cities enable row level security;
 alter table public.city_members enable row level security;
 alter table public.city_entries enable row level security;
+alter table public.city_expenses enable row level security;
+alter table public.city_packing_items enable row level security;
 alter table public.codex_exports enable row level security;
 
 create index if not exists codex_exports_token_idx on public.codex_exports(token);
 create index if not exists codex_exports_city_id_idx on public.codex_exports(city_id);
+create index if not exists city_expenses_city_id_idx on public.city_expenses(city_id);
+create index if not exists city_packing_items_city_id_idx on public.city_packing_items(city_id);
+
+-- No touch_updated_at trigger on the ledger/packing tables (unlike city_entries):
+-- sync is last-write-wins on the client's updated_at, so a server now() trigger
+-- would bias merges toward the last device to push rather than to actually edit.
+-- Defensively drop any stray triggers from an earlier migration run.
+drop trigger if exists touch_city_expenses_updated_at on public.city_expenses;
+drop trigger if exists touch_city_packing_items_updated_at on public.city_packing_items;
 
 create or replace function public.touch_updated_at()
 returns trigger
@@ -125,7 +182,20 @@ as $$
   );
 $$;
 
-create or replace function public.join_city_by_invite(invite_code_input text)
+-- join_city_by_invite takes an optional nickname that is appended (deduped) to
+-- cities.member_names so joined friends land in the AA split roster. Drop BOTH
+-- possible signatures first (the legacy 1-arg and this 2-arg), then create the
+-- single 2-arg default version. Keeping the 1-arg overload alongside would make
+-- a 1-arg call ambiguous (PGRST203) and break older clients — so exactly one
+-- signature must exist. Older clients calling with 1 arg still resolve here
+-- because member_name_input defaults to null.
+drop function if exists public.join_city_by_invite(text);
+drop function if exists public.join_city_by_invite(text, text);
+
+create function public.join_city_by_invite(
+  invite_code_input text,
+  member_name_input text default null
+)
 returns text
 language plpgsql
 security definer
@@ -133,6 +203,7 @@ set search_path = public
 as $$
 declare
   target_city_id text;
+  clean_name text;
 begin
   if auth.uid() is null then
     raise exception 'Login required';
@@ -152,11 +223,20 @@ begin
   values (target_city_id, auth.uid(), 'member')
   on conflict (city_id, user_id) do nothing;
 
+  clean_name := nullif(trim(coalesce(member_name_input, '')), '');
+
+  if clean_name is not null then
+    update public.cities
+    set member_names = array_append(member_names, clean_name)
+    where id = target_city_id
+      and not (member_names @> array[clean_name]);
+  end if;
+
   return target_city_id;
 end;
 $$;
 
-grant execute on function public.join_city_by_invite(text) to authenticated;
+grant execute on function public.join_city_by_invite(text, text) to authenticated;
 grant execute on function public.is_city_member(text) to authenticated;
 
 create or replace function public.create_codex_export(city_id_input text)
@@ -334,6 +414,66 @@ with check (public.is_city_member(city_id));
 drop policy if exists "entries are deletable by city members" on public.city_entries;
 create policy "entries are deletable by city members"
 on public.city_entries
+for delete
+to authenticated
+using (public.is_city_member(city_id));
+
+-- Ledger + packing: any city member can read/write/update/delete, mirroring
+-- the city_entries policies above.
+drop policy if exists "expenses are readable by city members" on public.city_expenses;
+create policy "expenses are readable by city members"
+on public.city_expenses
+for select
+to authenticated
+using (public.is_city_member(city_id));
+
+drop policy if exists "expenses are writable by city members" on public.city_expenses;
+create policy "expenses are writable by city members"
+on public.city_expenses
+for insert
+to authenticated
+with check (public.is_city_member(city_id));
+
+drop policy if exists "expenses are updatable by city members" on public.city_expenses;
+create policy "expenses are updatable by city members"
+on public.city_expenses
+for update
+to authenticated
+using (public.is_city_member(city_id))
+with check (public.is_city_member(city_id));
+
+drop policy if exists "expenses are deletable by city members" on public.city_expenses;
+create policy "expenses are deletable by city members"
+on public.city_expenses
+for delete
+to authenticated
+using (public.is_city_member(city_id));
+
+drop policy if exists "packing is readable by city members" on public.city_packing_items;
+create policy "packing is readable by city members"
+on public.city_packing_items
+for select
+to authenticated
+using (public.is_city_member(city_id));
+
+drop policy if exists "packing is writable by city members" on public.city_packing_items;
+create policy "packing is writable by city members"
+on public.city_packing_items
+for insert
+to authenticated
+with check (public.is_city_member(city_id));
+
+drop policy if exists "packing is updatable by city members" on public.city_packing_items;
+create policy "packing is updatable by city members"
+on public.city_packing_items
+for update
+to authenticated
+using (public.is_city_member(city_id))
+with check (public.is_city_member(city_id));
+
+drop policy if exists "packing is deletable by city members" on public.city_packing_items;
+create policy "packing is deletable by city members"
+on public.city_packing_items
 for delete
 to authenticated
 using (public.is_city_member(city_id));

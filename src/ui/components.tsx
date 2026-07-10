@@ -1,14 +1,14 @@
-import { useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { memo, useCallback, useState } from 'react';
+import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { CityEntry, CitySpace, Expense, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
-import { kindLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
-import { clipText, formatAmount, normalizeAmountInput } from '../lib/helpers';
+import { kindLabels, syncLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
+import { buildMapUrl, clipText, formatAmount, formatPlanDateLabel, getLinkSourceName, normalizeAmountInput } from '../lib/helpers';
 import type { CityBudgetSummary, ItineraryIssue } from '../lib/helpers';
 import { packingTemplates, mergePackingTemplates } from '../data/packingTemplates';
 import type { AiConfig, ProbeResult } from '../services/ai';
-import type { ParsedExpense, PackingSuggestion } from '../services/aiFeatures';
+import type { ParsedExpense, PackingSuggestion, DayActivitySuggestion } from '../services/aiFeatures';
 import type { DailyWeather } from '../services/weather';
 import { getUpdateRuntimeLabel } from '../lib/updates';
 import { styles } from './styles';
@@ -286,6 +286,296 @@ export function ItineraryGeneratorPanel({
   );
 }
 
+// A single content card (idea / guide / plan / memory). Memoised so that in a
+// long list only the entry that actually changed re-renders — the parent passes
+// stable useCallback handlers and unchanged entry objects keep their identity.
+export const EntryCard = memo(function EntryCard({
+  entry,
+  isBusy,
+  onOpenLink,
+  onEdit,
+  onDelete,
+}: {
+  entry: CityEntry;
+  isBusy: boolean;
+  onOpenLink: (url: string) => void;
+  onEdit: (entry: CityEntry) => void;
+  onDelete: (entry: CityEntry) => void;
+}) {
+  return (
+    <View style={styles.entryCard}>
+      <View style={styles.entryTopRow}>
+        <View style={styles.entryTag}>
+          <Text style={styles.entryTagText}>{entry.tag}</Text>
+        </View>
+        <View
+          style={[
+            styles.syncBadge,
+            entry.syncStatus === 'synced' && styles.syncBadgeSynced,
+            entry.syncStatus === 'error' && styles.syncBadgeError,
+          ]}
+        >
+          <Text
+            style={[
+              styles.syncBadgeText,
+              entry.syncStatus === 'synced' && styles.syncBadgeTextSynced,
+              entry.syncStatus === 'error' && styles.syncBadgeTextError,
+            ]}
+          >
+            {syncLabels[entry.syncStatus]}
+          </Text>
+        </View>
+      </View>
+      <Text style={styles.entryTitle}>{entry.title}</Text>
+      <Text style={styles.entryNote}>{entry.note}</Text>
+      {entry.photos && entry.photos.length > 0 ? (
+        <View style={styles.photoThumbRow}>
+          {entry.photos.map((uri) => (
+            <Image key={uri} source={{ uri }} style={styles.photoThumb} />
+          ))}
+        </View>
+      ) : null}
+      {entry.location ? (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => onOpenLink(buildMapUrl(entry.location!, Platform.OS))}
+          style={({ pressed }) => [styles.mapLink, pressed && styles.sourceLinkPressed]}
+        >
+          <Text style={styles.mapLinkLabel}>📍 地点</Text>
+          <Text style={styles.mapLinkText} numberOfLines={1}>
+            {clipText(entry.location, 24)} · 在地图打开
+          </Text>
+        </Pressable>
+      ) : null}
+      {entry.sourceUrl ? (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => onOpenLink(entry.sourceUrl!)}
+          style={({ pressed }) => [styles.sourceLink, pressed && styles.sourceLinkPressed]}
+        >
+          <Text style={styles.sourceLinkLabel}>来源</Text>
+          <Text style={styles.sourceLinkText} numberOfLines={1}>
+            {getLinkSourceName(entry.sourceUrl)} · 打开链接
+          </Text>
+        </Pressable>
+      ) : null}
+      {entry.aiSummary ? (
+        <View style={styles.aiSummaryBox}>
+          <Text style={styles.aiSummaryLabel}>整理备注</Text>
+          <Text style={styles.aiSummaryText}>{entry.aiSummary}</Text>
+        </View>
+      ) : null}
+      <View style={styles.entryBottomRow}>
+        <Text style={styles.entryAuthor}>由 {entry.author} 添加</Text>
+        <View style={styles.entryMetaActions}>
+          <Text style={styles.entryMeta}>{entry.meta}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`编辑${kindLabels[entry.kind]}`}
+            disabled={isBusy}
+            onPress={() => onEdit(entry)}
+            style={({ pressed }) => [
+              styles.editEntryButton,
+              pressed && styles.secondaryButtonPressed,
+              isBusy && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.editEntryText}>编辑</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`删除${kindLabels[entry.kind]}`}
+            disabled={isBusy}
+            onPress={() => onDelete(entry)}
+            style={({ pressed }) => [
+              styles.deleteEntryButton,
+              pressed && styles.deleteEntryButtonPressed,
+              isBusy && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.deleteEntryText}>删除</Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+});
+
+// AI day-suggestion enriched with a local conflict flag (set by the caller after
+// running the itinerary self-check against what's already scheduled that day).
+export type DaySuggestion = DayActivitySuggestion & { conflict?: boolean };
+
+function suggestionKey(item: DaySuggestion, index: number): string {
+  return `${item.time || '--'}|${item.title}|${index}`;
+}
+
+export function DaySuggestPanel({
+  defaultDate,
+  dayOptions,
+  onSuggest,
+  onAdopt,
+}: {
+  defaultDate: string;
+  // Existing day dates (YYYY-MM-DD) offered as quick-pick chips.
+  dayOptions: string[];
+  onSuggest: (dateIso: string) => Promise<DaySuggestion[]>;
+  onAdopt: (dateIso: string, items: DaySuggestion[]) => void;
+}) {
+  const [date, setDate] = useState(defaultDate);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<DaySuggestion[] | null>(null);
+  const [suggestedFor, setSuggestedFor] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+
+  const trimmedDate = date.trim();
+
+  function toggleSelected(key: string) {
+    setSelected((current) =>
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
+    );
+  }
+
+  async function runSuggest() {
+    if (!trimmedDate || busy) {
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    setSuggestions(null);
+    setSelected([]);
+
+    try {
+      const result = await onSuggest(trimmedDate);
+
+      if (result.length === 0) {
+        setError('这次没给出建议，稍后再试一次。');
+        return;
+      }
+
+      setSuggestions(result);
+      setSuggestedFor(trimmedDate);
+      // Pre-select everything except the flagged (time-clashing) items.
+      setSelected(result.map((item, index) => suggestionKey(item, index)).filter((_key, index) => !result[index].conflict));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'AI 建议失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function adoptSelected() {
+    if (!suggestions || selected.length === 0) {
+      return;
+    }
+
+    const picked = suggestions.filter((item, index) => selected.includes(suggestionKey(item, index)));
+    onAdopt(suggestedFor || trimmedDate, picked);
+    setSuggestions(null);
+    setSelected([]);
+  }
+
+  return (
+    <View style={styles.aiInlineBox}>
+      <View style={styles.aiInlineHeaderRow}>
+        <Text style={styles.aiInlineTitle}>AI 建议这一天</Text>
+        {busy ? <ActivityIndicator color="#2f4a75" /> : null}
+      </View>
+      <Text style={styles.aiHelpText}>
+        选一天，按城市、天气和已有攻略生成 3-6 条时间段活动，勾选后合并进当天行程（就近安排、避开已排时间）。
+      </Text>
+      {dayOptions.length > 0 ? (
+        <View style={styles.aiSuggestChipRow}>
+          {dayOptions.map((option) => {
+            const isActive = trimmedDate === option;
+
+            return (
+              <Pressable
+                key={`day-opt-${option}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                onPress={() => setDate(option)}
+                style={[styles.aiSuggestChip, isActive && styles.aiSuggestChipActive]}
+              >
+                <Text style={[styles.aiSuggestChipText, isActive && styles.aiSuggestChipTextActive]}>
+                  {formatPlanDateLabel(option)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+      <TextInput
+        value={date}
+        onChangeText={setDate}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="日期，如 2026-07-11"
+        placeholderTextColor="#8a94a6"
+        style={[styles.input, styles.linkInput]}
+      />
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy || !trimmedDate}
+        onPress={runSuggest}
+        style={({ pressed }) => [
+          styles.aiActionButton,
+          pressed && styles.aiActionButtonPressed,
+          (busy || !trimmedDate) && styles.buttonDisabled,
+        ]}
+      >
+        <Text style={styles.aiActionButtonText}>{busy ? '生成中…' : suggestions ? '重新建议' : '生成这一天的建议'}</Text>
+      </Pressable>
+      {error ? <Text style={styles.aiErrorText}>{error}</Text> : null}
+      {suggestions ? (
+        <View style={styles.aiSuggestGroup}>
+          {suggestions.map((item, index) => {
+            const key = suggestionKey(item, index);
+            const isActive = selected.includes(key);
+
+            return (
+              <Pressable
+                key={key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                onPress={() => toggleSelected(key)}
+                style={[styles.daySuggestRow, isActive && styles.daySuggestRowActive]}
+              >
+                <View style={[styles.daySuggestCheck, isActive && styles.daySuggestCheckOn]}>
+                  {isActive ? <Text style={styles.daySuggestCheckMark}>✓</Text> : null}
+                </View>
+                <View style={styles.daySuggestBody}>
+                  <Text style={styles.daySuggestTitle}>
+                    {item.time ? `${item.time} · ` : ''}
+                    {item.title}
+                  </Text>
+                  {item.note ? <Text style={styles.daySuggestNote}>{item.note}</Text> : null}
+                  {item.conflict ? (
+                    <Text style={styles.daySuggestConflict}>可能与已排时间冲突，已默认不勾选</Text>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            accessibilityRole="button"
+            disabled={selected.length === 0}
+            onPress={adoptSelected}
+            style={({ pressed }) => [
+              styles.aiActionButton,
+              pressed && styles.aiActionButtonPressed,
+              selected.length === 0 && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.aiActionButtonText}>采纳并加入当天（{selected.length}）</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 type ExpenseInput = {
   title: string;
   amount: number;
@@ -294,10 +584,55 @@ type ExpenseInput = {
   date: string;
 };
 
+// Memoised ledger row: only the row whose expense object changed (or whose
+// editing highlight toggled) re-renders when the panel updates.
+const ExpenseRow = memo(function ExpenseRow({
+  expense,
+  isEditing,
+  onEdit,
+  onDelete,
+}: {
+  expense: Expense;
+  isEditing: boolean;
+  onEdit: (expense: Expense) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <View style={[styles.expenseItem, isEditing && styles.expenseItemEditing]}>
+      <View style={styles.expenseItemMain}>
+        <Text style={styles.expenseItemTitle} numberOfLines={1}>
+          {expense.title}
+        </Text>
+        <Text style={styles.expenseItemMeta}>
+          {expense.category} · {expense.payer} 付{expense.date ? ` · ${expense.date}` : ''}
+        </Text>
+      </View>
+      <Text style={styles.expenseItemAmount}>{formatAmount(expense.amount)}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="编辑花费"
+        onPress={() => onEdit(expense)}
+        style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+      >
+        <Text style={styles.packingDeleteText}>改</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="删除花费"
+        onPress={() => onDelete(expense.id)}
+        style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+      >
+        <Text style={styles.packingDeleteText}>删</Text>
+      </Pressable>
+    </View>
+  );
+});
+
 export function ExpensePanel({
   expenses,
   summary,
   members,
+  selfName,
   onAdd,
   onUpdate,
   onDelete,
@@ -307,13 +642,21 @@ export function ExpensePanel({
   expenses: Expense[];
   summary: CityBudgetSummary;
   members: string[];
+  // The current user's display name; used as the default payer when they are in
+  // the roster, so a new expense defaults to "I paid".
+  selfName?: string;
   onAdd: (input: ExpenseInput) => void;
   onUpdate: (id: string, input: ExpenseInput) => void;
   onDelete: (id: string) => void;
   aiEnabled?: boolean;
   onAiParse?: (text: string) => Promise<ParsedExpense | null>;
 }) {
-  const defaultPayer = members.includes('我') ? '我' : members[0] ?? '我';
+  const defaultPayer =
+    selfName && members.includes(selfName)
+      ? selfName
+      : members.includes('我')
+        ? '我'
+        : members[0] ?? '我';
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [payer, setPayer] = useState(defaultPayer);
@@ -383,14 +726,15 @@ export function ExpensePanel({
     setEditingId(null);
   }
 
-  function startEdit(expense: Expense) {
+  // Stable so the memoised ExpenseRow can skip re-rendering unaffected rows.
+  const startEdit = useCallback((expense: Expense) => {
     setEditingId(expense.id);
     setTitle(expense.title);
     setAmount(String(expense.amount));
     setPayer(expense.payer);
     setCategory(expense.category);
     setDate(expense.date ?? '');
-  }
+  }, []);
 
   function submit() {
     if (parsedAmount === null || parsedAmount <= 0) {
@@ -663,36 +1007,13 @@ export function ExpensePanel({
       </View>
 
       {expenses.map((expense) => (
-        <View
+        <ExpenseRow
           key={expense.id}
-          style={[styles.expenseItem, editingId === expense.id && styles.expenseItemEditing]}
-        >
-          <View style={styles.expenseItemMain}>
-            <Text style={styles.expenseItemTitle} numberOfLines={1}>
-              {expense.title}
-            </Text>
-            <Text style={styles.expenseItemMeta}>
-              {expense.category} · {expense.payer} 付{expense.date ? ` · ${expense.date}` : ''}
-            </Text>
-          </View>
-          <Text style={styles.expenseItemAmount}>{formatAmount(expense.amount)}</Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="编辑花费"
-            onPress={() => startEdit(expense)}
-            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
-          >
-            <Text style={styles.packingDeleteText}>改</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="删除花费"
-            onPress={() => onDelete(expense.id)}
-            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
-          >
-            <Text style={styles.packingDeleteText}>删</Text>
-          </Pressable>
-        </View>
+          expense={expense}
+          isEditing={editingId === expense.id}
+          onEdit={startEdit}
+          onDelete={onDelete}
+        />
       ))}
     </View>
   );
@@ -818,6 +1139,42 @@ export function CityEditor({
     </View>
   );
 }
+
+// Memoised packing row: toggling or deleting one item leaves the rest of a long
+// checklist untouched (stable onToggle/onDelete come from the parent).
+const PackingRow = memo(function PackingRow({
+  item,
+  onToggle,
+  onDelete,
+}: {
+  item: PackingItem;
+  onToggle: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <View style={styles.packingItem}>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: item.done }}
+        onPress={() => onToggle(item.id)}
+        style={styles.packingCheckRow}
+      >
+        <View style={[styles.packingCheckbox, item.done && styles.packingCheckboxDone]}>
+          {item.done ? <Text style={styles.packingCheckMark}>✓</Text> : null}
+        </View>
+        <Text style={[styles.packingLabel, item.done && styles.packingLabelDone]}>{item.label}</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="删除清单项"
+        onPress={() => onDelete(item.id)}
+        style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+      >
+        <Text style={styles.packingDeleteText}>删</Text>
+      </Pressable>
+    </View>
+  );
+});
 
 export function PackingPanel({
   items,
@@ -1088,29 +1445,7 @@ export function PackingPanel({
         </Pressable>
       </View>
       {items.map((item) => (
-        <View key={item.id} style={styles.packingItem}>
-          <Pressable
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: item.done }}
-            onPress={() => onToggle(item.id)}
-            style={styles.packingCheckRow}
-          >
-            <View style={[styles.packingCheckbox, item.done && styles.packingCheckboxDone]}>
-              {item.done ? <Text style={styles.packingCheckMark}>✓</Text> : null}
-            </View>
-            <Text style={[styles.packingLabel, item.done && styles.packingLabelDone]}>
-              {item.label}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="删除清单项"
-            onPress={() => onDelete(item.id)}
-            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
-          >
-            <Text style={styles.packingDeleteText}>删</Text>
-          </Pressable>
-        </View>
+        <PackingRow key={item.id} item={item} onToggle={onToggle} onDelete={onDelete} />
       ))}
     </View>
   );
@@ -1172,6 +1507,56 @@ export function UsageGuide() {
       <Text style={styles.guideText}>
         9. 登录后可同步当前城市，再用邀请码邀请朋友加入（账本和打包清单暂时只存在本机）。
       </Text>
+    </View>
+  );
+}
+
+export function NicknamePanel({
+  nickname,
+  emailPrefix,
+  onSave,
+}: {
+  nickname: string;
+  // The email local-part shown as the fallback when no nickname is set.
+  emailPrefix: string;
+  onSave: (value: string) => void;
+}) {
+  const [value, setValue] = useState(nickname);
+  const trimmed = value.trim();
+  const dirty = trimmed !== nickname.trim();
+  const fallback = emailPrefix.trim() || '我';
+
+  return (
+    <View style={styles.aiPanel}>
+      <View style={styles.aiPanelHeader}>
+        <Text style={styles.sectionLabel}>我的昵称</Text>
+      </View>
+      <Text style={styles.aiHelpText}>
+        加入城市、记账和 AA 名单里会优先显示昵称；不填就用邮箱前缀（当前：{fallback}）。只影响之后的新记录。
+      </Text>
+      <TextInput
+        value={value}
+        onChangeText={setValue}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder={`昵称，比如 ${fallback}`}
+        placeholderTextColor="#8a94a6"
+        style={styles.input}
+      />
+      <View style={styles.editActionRow}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!dirty}
+          onPress={() => onSave(value)}
+          style={({ pressed }) => [
+            styles.saveEditButton,
+            pressed && styles.primaryButtonPressed,
+            !dirty && styles.buttonDisabled,
+          ]}
+        >
+          <Text style={styles.primaryButtonText}>保存昵称</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }

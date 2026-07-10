@@ -33,6 +33,26 @@ export type PackingSuggestion = {
   items: string[];
 };
 
+export type DayActivitySuggestion = {
+  time: string;
+  title: string;
+  note: string;
+};
+
+export type DaySuggestContext = {
+  cityName: string;
+  dateIso: string;
+  // Optional weekday / label (e.g. "周六") shown to the model for context.
+  weekdayLabel?: string;
+  // Optional Open-Meteo one-liner, included when the forecast resolved.
+  weatherSummary?: string;
+  // Titles of the city's guide entries — the pool of ideas to draw activities from.
+  guideTitles: string[];
+  // Already-scheduled itinerary items for this day (title + note), so the model
+  // fills gaps and avoids clashing with what is already planned.
+  scheduledItems: Array<{ title: string; note: string }>;
+};
+
 const PACKING_CATEGORIES = ['证件财务', '衣物', '洗漱护理', '电子设备', '药品', '其他'];
 
 function coerceString(value: unknown): string | null {
@@ -128,6 +148,119 @@ export async function parseExpenseFromText(
     category: category && context.categories.includes(category) ? category : null,
     note: coerceString(parsed.note) ?? '',
   };
+}
+
+export async function suggestDayActivities(
+  config: AiConfig,
+  context: DaySuggestContext,
+): Promise<DayActivitySuggestion[]> {
+  const guides =
+    context.guideTitles.length > 0
+      ? context.guideTitles.slice(0, 12).join('、')
+      : '（暂无攻略条目）';
+  const scheduled =
+    context.scheduledItems.length > 0
+      ? context.scheduledItems
+          .map((item) => `${item.title}${item.note ? `（${item.note}）` : ''}`)
+          .join('；')
+      : '（这一天还没排任何行程）';
+  const weekday = context.weekdayLabel ? `（${context.weekdayLabel}）` : '';
+  const weather = context.weatherSummary ? `\n天气参考：${context.weatherSummary}` : '';
+
+  const system =
+    '你是本地向导，帮旅行者安排某一天的行程。只输出一个 JSON 对象，不要解释、不要 markdown 代码块。\n' +
+    'JSON 形如 {"activities":[{"time":"09:00","title":"活动名","note":"一句话说明"}]}。\n' +
+    '要求：\n' +
+    '- activities 数组 3 到 6 条，按时间从早到晚排序\n' +
+    '- time 用 24 小时制 HH:MM（如 09:00、14:30）\n' +
+    '- title 简短（4-12 字），note 一句话（不超过 30 字）\n' +
+    '- 优先安排在同一片区域、就近串联，减少往返奔波\n' +
+    '- 必须避开“已排行程”里已经占用的时间段，围绕它们补空档，不要与它们时间冲突\n' +
+    '- 尽量参考“可选攻略点”，但可以补充合理的吃饭、休息、通勤安排';
+
+  const user =
+    `城市：${context.cityName || '未知'}\n日期：${context.dateIso}${weekday}\n` +
+    `可选攻略点：${guides}\n已排行程：${scheduled}${weather}`;
+
+  const raw = await chatCompletion(
+    config,
+    [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    { assistantPrefill: JSON_PREFILL, stop: JSON_STOP, maxTokens: 700, timeoutMs: 20000 },
+  );
+
+  const parsed = extractJson<Record<string, unknown>>(raw);
+
+  if (!parsed) {
+    return [];
+  }
+
+  const list = Array.isArray(parsed.activities) ? parsed.activities : [];
+  const suggestions: DayActivitySuggestion[] = [];
+
+  for (const item of list) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+
+    const record = item as Record<string, unknown>;
+    const title = coerceString(record.title);
+
+    if (!title) {
+      continue;
+    }
+
+    suggestions.push({
+      time: normalizeTime(coerceString(record.time)),
+      title,
+      note: coerceString(record.note) ?? '',
+    });
+
+    if (suggestions.length >= 6) {
+      break;
+    }
+  }
+
+  // Keep the model's time ordering deterministic even if it slips up.
+  suggestions.sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
+
+  return suggestions;
+}
+
+// Coerce a loose model time ("9:00", "9点", "上午9:00") into HH:MM, or '' when
+// it isn't a recognisable clock time (the UI then shows it without a time chip).
+function normalizeTime(value: string | null): string {
+  if (!value) {
+    return '';
+  }
+
+  const match = value.match(/(\d{1,2})\s*[:：点]\s*(\d{2})?/);
+
+  if (!match) {
+    return '';
+  }
+
+  const hour = Number(match[1]);
+  const minute = match[2] ? Number(match[2]) : 0;
+
+  if (hour > 23 || minute > 59) {
+    return '';
+  }
+
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function timeToMinutes(time: string): number {
+  const match = time.match(/^(\d{2}):(\d{2})$/);
+
+  if (!match) {
+    // Unparseable / empty times sort to the end.
+    return 24 * 60 + 1;
+  }
+
+  return Number(match[1]) * 60 + Number(match[2]);
 }
 
 export async function generatePackingList(

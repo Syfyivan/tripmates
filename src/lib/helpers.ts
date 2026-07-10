@@ -1,5 +1,25 @@
-import { EntryKind, CityEntry, CitySpace, Expense, PackingItem } from '../types';
+import { EntryKind, CityEntry, CitySpace, Deletion, Expense, PackingItem } from '../types';
 import { tabs, kindLabels } from '../constants';
+
+// Cap the number of pending deletion tombstones kept per city. In permanent
+// local mode (DB not upgraded) deletions never resolve via sync, so without a
+// bound the array would grow unbounded. Oldest-first (FIFO) eviction keeps the
+// most recent deletions, which are the ones most likely still un-propagated.
+const MAX_DELETIONS_PER_CITY = 500;
+
+// Append a deletion tombstone, enforcing the per-city FIFO cap. When a city is
+// already at the cap the oldest tombstone for that city is dropped so the list
+// can't grow without bound (other cities are left untouched).
+export function pushDeletion(deletions: Deletion[], next: Deletion): Deletion[] {
+  const sameCity = deletions.filter((del) => del.cityId === next.cityId);
+  const others = deletions.filter((del) => del.cityId !== next.cityId);
+  const kept =
+    sameCity.length >= MAX_DELETIONS_PER_CITY
+      ? sameCity.slice(sameCity.length - (MAX_DELETIONS_PER_CITY - 1))
+      : sameCity;
+
+  return [...others, ...kept, next];
+}
 
 export function getComposerTitle(activeTab: EntryKind) {
   if (activeTab === 'idea') {
@@ -333,6 +353,29 @@ export function clipText(value: string, maxLength: number) {
   return `${normalized.slice(0, maxLength)}...`;
 }
 
+// The name to show for the current user across joins / ledger / member roster:
+// the nickname when set, otherwise the email's local part (before '@') so the
+// roster shows "alice" instead of "alice@example.com", and '我' as a last resort.
+export function resolveDisplayName(nickname: string, email: string): string {
+  const trimmedNickname = nickname.trim();
+
+  if (trimmedNickname) {
+    return trimmedNickname;
+  }
+
+  const trimmedEmail = email.trim();
+
+  if (trimmedEmail) {
+    const prefix = trimmedEmail.split('@')[0].trim();
+
+    if (prefix) {
+      return prefix;
+    }
+  }
+
+  return '我';
+}
+
 // --- Itinerary date helpers -------------------------------------------------
 
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -542,6 +585,26 @@ export type ItineraryIssue = {
 
 const MAX_ITEMS_PER_DAY = 8;
 
+// A single clock time ("09:00", "9:30") as minutes-of-day, or null when it isn't
+// a recognisable HH:MM. Used to flag AI day-suggestions that land inside an
+// already-scheduled time range.
+export function clockToMinutes(time: string): number | null {
+  const match = time.trim().match(/^(\d{1,2})[:：](\d{2})$/);
+
+  if (!match) {
+    return null;
+  }
+
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+
+  if (hours > 23 || minutes > 59) {
+    return null;
+  }
+
+  return hours * 60 + minutes;
+}
+
 function minutesToLabel(minutes: number): string {
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
@@ -551,7 +614,7 @@ function minutesToLabel(minutes: number): string {
 // Pull explicit HH:MM–HH:MM time ranges (as minutes-of-day) out of free text.
 // Only real ranges count toward overlap detection — loose single times and
 // "上午/下午" prose are ignored so we don't cry wolf on the generated notes.
-function extractTimeRanges(text: string): Array<{ start: number; end: number }> {
+export function extractTimeRanges(text: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
   const pattern = /(\d{1,2})[:：](\d{2})\s*[-–—~～至到]\s*(\d{1,2})[:：](\d{2})/g;
   let match: RegExpExecArray | null;
