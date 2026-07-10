@@ -24,6 +24,8 @@ export type PackingContext = {
   dateRangeLabel: string;
   days: number | null;
   memberCount: number;
+  // Optional Open-Meteo summary; included in the prompt when weather resolved.
+  weatherSummary?: string;
 };
 
 export type PackingSuggestion = {
@@ -139,8 +141,9 @@ export async function generatePackingList(
     '根据目的地气候、天数、人数给出实用清单，只保留有物品的分类。';
 
   const daysLabel = context.days && context.days > 0 ? `共${context.days}天` : '';
+  const weatherLabel = context.weatherSummary ? `；${context.weatherSummary}` : '';
   const user =
-    `目的地：${context.destination || '未知'}；日期：${context.dateRangeLabel || '未定'}${daysLabel}；成员${context.memberCount || 1}人`;
+    `目的地：${context.destination || '未知'}；日期：${context.dateRangeLabel || '未定'}${daysLabel}；成员${context.memberCount || 1}人${weatherLabel}`;
 
   const raw = await chatCompletion(
     config,

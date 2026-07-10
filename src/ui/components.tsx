@@ -1,13 +1,15 @@
 import { useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { CityEntry, CitySpace, Expense, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
 import { kindLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
 import { clipText, formatAmount, normalizeAmountInput } from '../lib/helpers';
-import type { CityBudgetSummary } from '../lib/helpers';
+import type { CityBudgetSummary, ItineraryIssue } from '../lib/helpers';
+import { packingTemplates, mergePackingTemplates } from '../data/packingTemplates';
 import type { AiConfig, ProbeResult } from '../services/ai';
 import type { ParsedExpense, PackingSuggestion } from '../services/aiFeatures';
+import type { DailyWeather } from '../services/weather';
 import { getUpdateRuntimeLabel } from '../lib/updates';
 import { styles } from './styles';
 
@@ -120,6 +122,75 @@ export function DeleteConfirmModal({
         </View>
       </View>
     </Modal>
+  );
+}
+
+function formatWeatherDay(date: string): string {
+  const parts = date.split('-');
+
+  if (parts.length !== 3) {
+    return date;
+  }
+
+  return `${Number(parts[1])}/${Number(parts[2])}`;
+}
+
+export function WeatherStrip({ place, daily }: { place: string; daily: DailyWeather[] }) {
+  if (daily.length === 0) {
+    return null;
+  }
+
+  return (
+    <View style={styles.weatherStrip}>
+      <Text style={styles.weatherStripTitle}>{place} · 未来天气</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.weatherRow}
+      >
+        {daily.map((day) => (
+          <View key={day.date} style={styles.weatherCell}>
+            <Text style={styles.weatherDay}>{formatWeatherDay(day.date)}</Text>
+            <Text style={styles.weatherEmoji}>{day.emoji}</Text>
+            <Text style={styles.weatherTemp}>{day.max}°</Text>
+            <Text style={styles.weatherTempLow}>{day.min}°</Text>
+          </View>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
+export function ItineraryCheckBanner({
+  issues,
+  onDismiss,
+}: {
+  issues: ItineraryIssue[];
+  onDismiss: () => void;
+}) {
+  if (issues.length === 0) {
+    return null;
+  }
+
+  return (
+    <View style={styles.itineraryBanner}>
+      <View style={styles.itineraryBannerHeader}>
+        <Text style={styles.itineraryBannerTitle}>行程自检 · {issues.length} 条提醒</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="忽略行程自检提醒"
+          onPress={onDismiss}
+          style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+        >
+          <Text style={styles.packingDeleteText}>忽略</Text>
+        </Pressable>
+      </View>
+      {issues.map((issue, index) => (
+        <Text key={`${issue.kind}-${issue.date ?? 'all'}-${index}`} style={styles.itineraryIssueText}>
+          · {issue.message}
+        </Text>
+      ))}
+    </View>
   );
 }
 
@@ -249,6 +320,7 @@ export function ExpensePanel({
   const [category, setCategory] = useState(expenseCategories[0]);
   const [date, setDate] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [settleMode, setSettleMode] = useState<'transfers' | 'detail'>('transfers');
   const [aiText, setAiText] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -393,12 +465,64 @@ export function ExpensePanel({
                   </Text>
                 </View>
               ))}
-              <Text style={styles.settleLabel}>怎么结清</Text>
-              {summary.transfers.map((transfer, index) => (
-                <Text key={`${transfer.from}-${transfer.to}-${index}`} style={styles.settleTransfer}>
-                  {transfer.from} → {transfer.to}　{formatAmount(transfer.amount)}
-                </Text>
-              ))}
+              <View style={styles.settleToggleRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: settleMode === 'transfers' }}
+                  onPress={() => setSettleMode('transfers')}
+                  style={[styles.tagChip, settleMode === 'transfers' && styles.tagChipActive]}
+                >
+                  <Text style={[styles.tagText, settleMode === 'transfers' && styles.tagTextActive]}>
+                    最少转账 · {summary.transfers.length} 笔
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: settleMode === 'detail' }}
+                  onPress={() => setSettleMode('detail')}
+                  style={[styles.tagChip, settleMode === 'detail' && styles.tagChipActive]}
+                >
+                  <Text style={[styles.tagText, settleMode === 'detail' && styles.tagTextActive]}>
+                    均摊明细
+                  </Text>
+                </Pressable>
+              </View>
+              {settleMode === 'transfers' ? (
+                <>
+                  <Text style={styles.settleLabel}>怎么结清（转账最少）</Text>
+                  {summary.transfers.map((transfer, index) => (
+                    <Text
+                      key={`${transfer.from}-${transfer.to}-${index}`}
+                      style={styles.settleTransfer}
+                    >
+                      {transfer.from} → {transfer.to}　{formatAmount(transfer.amount)}
+                    </Text>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <Text style={styles.settleLabel}>均摊明细（每人应摊 / 已付 / 差额）</Text>
+                  {summary.people.map((person) => (
+                    <View key={`detail-${person.name}`} style={styles.settleRow}>
+                      <Text style={styles.settleName} numberOfLines={1}>
+                        {person.name}
+                      </Text>
+                      <Text style={styles.settlePaid}>
+                        应摊 {formatAmount(person.share)} · 已付 {formatAmount(person.paid)}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.settleBalance,
+                          person.balance < 0 ? styles.settleBalanceNeg : styles.settleBalancePos,
+                        ]}
+                      >
+                        {person.balance >= 0 ? '+' : '-'}
+                        {formatAmount(Math.abs(person.balance))}
+                      </Text>
+                    </View>
+                  ))}
+                </>
+              )}
             </View>
           ) : null}
         </>
@@ -722,11 +846,43 @@ export function PackingPanel({
   const [aiError, setAiError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<PackingSuggestion[] | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [pickedTemplates, setPickedTemplates] = useState<string[]>([]);
+  const [pickedItems, setPickedItems] = useState<string[]>([]);
+
+  const templateGroups = mergePackingTemplates(pickedTemplates);
 
   function toggleSelected(label: string) {
     setSelected((current) =>
       current.includes(label) ? current.filter((item) => item !== label) : [...current, label],
     );
+  }
+
+  function toggleTemplate(id: string) {
+    const next = pickedTemplates.includes(id)
+      ? pickedTemplates.filter((templateId) => templateId !== id)
+      : [...pickedTemplates, id];
+    setPickedTemplates(next);
+    // Pre-select every item from the new scenario set; the user unchecks the
+    // ones they don't need before merging (same pattern as the AI suggestions).
+    setPickedItems(mergePackingTemplates(next).flatMap((group) => group.items));
+  }
+
+  function toggleTemplateItem(label: string) {
+    setPickedItems((current) =>
+      current.includes(label) ? current.filter((item) => item !== label) : [...current, label],
+    );
+  }
+
+  function mergeTemplateItems() {
+    if (!onAddMany || pickedItems.length === 0) {
+      return;
+    }
+
+    onAddMany(pickedItems);
+    setPickedTemplates([]);
+    setPickedItems([]);
+    setTemplateOpen(false);
   }
 
   async function runAiGenerate() {
@@ -774,6 +930,76 @@ export function PackingPanel({
         <Text style={styles.packingProgress}>
           {progress.total > 0 ? `${progress.done}/${progress.total} 已收拾` : '还没有条目'}
         </Text>
+      </View>
+      <View style={styles.aiInlineBox}>
+        <View style={styles.aiInlineHeaderRow}>
+          <Text style={styles.aiInlineTitle}>从模板添加</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setTemplateOpen((value) => !value)}
+            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
+          >
+            <Text style={styles.packingDeleteText}>{templateOpen ? '收起' : '展开'}</Text>
+          </Pressable>
+        </View>
+        {templateOpen ? (
+          <>
+            <Text style={styles.aiHelpText}>选场景（可多选），合并去重后勾选加入清单（已有的自动去重）。</Text>
+            <View style={styles.aiSuggestChipRow}>
+              {packingTemplates.map((template) => {
+                const isActive = pickedTemplates.includes(template.id);
+
+                return (
+                  <Pressable
+                    key={template.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isActive }}
+                    onPress={() => toggleTemplate(template.id)}
+                    style={[styles.aiSuggestChip, isActive && styles.aiSuggestChipActive]}
+                  >
+                    <Text style={[styles.aiSuggestChipText, isActive && styles.aiSuggestChipTextActive]}>
+                      {template.emoji} {template.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {templateGroups.map((group) => (
+              <View key={`tpl-${group.category}`} style={styles.aiSuggestGroup}>
+                <Text style={styles.aiSuggestGroupLabel}>{group.category}</Text>
+                <View style={styles.aiSuggestChipRow}>
+                  {group.items.map((label) => {
+                    const isActive = pickedItems.includes(label);
+
+                    return (
+                      <Pressable
+                        key={`tpl-${group.category}-${label}`}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isActive }}
+                        onPress={() => toggleTemplateItem(label)}
+                        style={[styles.aiSuggestChip, isActive && styles.aiSuggestChipActive]}
+                      >
+                        <Text style={[styles.aiSuggestChipText, isActive && styles.aiSuggestChipTextActive]}>
+                          {isActive ? '✓ ' : ''}
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+            {pickedItems.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={mergeTemplateItems}
+                style={({ pressed }) => [styles.aiActionButton, pressed && styles.aiActionButtonPressed]}
+              >
+                <Text style={styles.aiActionButtonText}>加入清单（{pickedItems.length}）</Text>
+              </Pressable>
+            ) : null}
+          </>
+        ) : null}
       </View>
       {aiEnabled && onAiGenerate ? (
         <View style={styles.aiInlineBox}>

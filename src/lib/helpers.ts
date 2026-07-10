@@ -530,6 +530,152 @@ export function groupPlanEntriesByDate(entries: CityEntry[]): PlanDayGroup[] {
   return groups;
 }
 
+// --- Itinerary self-check (local reflection) --------------------------------
+
+export type ItineraryIssueKind = 'overlap' | 'overload' | 'out-of-range' | 'empty-day';
+
+export type ItineraryIssue = {
+  kind: ItineraryIssueKind;
+  date?: string;
+  message: string;
+};
+
+const MAX_ITEMS_PER_DAY = 8;
+
+function minutesToLabel(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+// Pull explicit HH:MM–HH:MM time ranges (as minutes-of-day) out of free text.
+// Only real ranges count toward overlap detection — loose single times and
+// "上午/下午" prose are ignored so we don't cry wolf on the generated notes.
+function extractTimeRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  const pattern = /(\d{1,2})[:：](\d{2})\s*[-–—~～至到]\s*(\d{1,2})[:：](\d{2})/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(text)) !== null) {
+    const startH = Number(match[1]);
+    const startM = Number(match[2]);
+    const endH = Number(match[3]);
+    const endM = Number(match[4]);
+
+    if (startH > 23 || endH > 23 || startM > 59 || endM > 59) {
+      continue;
+    }
+
+    const start = startH * 60 + startM;
+    const end = endH * 60 + endM;
+
+    // Skip zero-length or backwards ranges (e.g. crossing midnight) — treating
+    // them as overlaps would be misleading.
+    if (end > start) {
+      ranges.push({ start, end });
+    }
+  }
+
+  return ranges;
+}
+
+// Purely local sanity checks over the itinerary (no AI): same-day time
+// overlaps, over-stuffed days, dates outside the city's trip window, and empty
+// gap days. Returns a flat, ordered issue list the UI can surface as an
+// ignorable banner. Undated plan entries are skipped.
+export function checkItinerary(city: CitySpace, planEntries: CityEntry[]): ItineraryIssue[] {
+  const issues: ItineraryIssue[] = [];
+
+  const byDate = new Map<string, CityEntry[]>();
+  for (const entry of planEntries) {
+    const date = entry.date ? normalizePlanDate(entry.date) : '';
+
+    if (!date) {
+      continue;
+    }
+
+    const bucket = byDate.get(date) ?? [];
+    bucket.push(entry);
+    byDate.set(date, bucket);
+  }
+
+  if (byDate.size === 0) {
+    return issues;
+  }
+
+  const sortedDates = Array.from(byDate.keys()).sort();
+  const start = city.startDate ? normalizePlanDate(city.startDate) : '';
+  const end = city.endDate ? normalizePlanDate(city.endDate) || start : start;
+
+  for (const date of sortedDates) {
+    const entries = byDate.get(date) ?? [];
+    const label = formatPlanDateLabel(date);
+
+    if (entries.length > MAX_ITEMS_PER_DAY) {
+      issues.push({
+        kind: 'overload',
+        date,
+        message: `${label} 排了 ${entries.length} 项，可能太满，考虑分到别的天。`,
+      });
+    }
+
+    if (start && (date < start || (end !== '' && date > end))) {
+      const window = end && end !== start ? `${start} 到 ${end}` : start;
+      issues.push({
+        kind: 'out-of-range',
+        date,
+        message: `${label} 不在城市日期（${window}）内。`,
+      });
+    }
+
+    const ranges = entries
+      .flatMap((entry) => extractTimeRanges(`${entry.title} ${entry.note}`))
+      .sort((first, second) => first.start - second.start);
+
+    for (let index = 1; index < ranges.length; index += 1) {
+      if (ranges[index].start < ranges[index - 1].end) {
+        issues.push({
+          kind: 'overlap',
+          date,
+          message: `${label} 有时间重叠：${minutesToLabel(ranges[index - 1].start)}-${minutesToLabel(
+            ranges[index - 1].end,
+          )} 与 ${minutesToLabel(ranges[index].start)}-${minutesToLabel(ranges[index].end)}。`,
+        });
+        break;
+      }
+    }
+  }
+
+  // Empty gap days across the itinerary span (bounded by the city window when it
+  // reaches wider than the scheduled days). Capped so a stray far-off date can't
+  // spin the loop.
+  const firstScheduled = sortedDates[0];
+  const lastScheduled = sortedDates[sortedDates.length - 1];
+  const spanStart = start && start < firstScheduled ? start : firstScheduled;
+  const spanEnd = end && end > lastScheduled ? end : lastScheduled;
+
+  const emptyDays: string[] = [];
+  let cursor = spanStart;
+  let guard = 0;
+  while (cursor && cursor <= spanEnd && guard < 90) {
+    if (!byDate.has(cursor)) {
+      emptyDays.push(cursor);
+    }
+    cursor = addDays(cursor, 1);
+    guard += 1;
+  }
+
+  if (emptyDays.length > 0) {
+    const shown = emptyDays.slice(0, 3).map(formatPlanDateLabel).join('、');
+    issues.push({
+      kind: 'empty-day',
+      message: `有 ${emptyDays.length} 个空档天还没安排：${shown}${emptyDays.length > 3 ? ' 等' : ''}。`,
+    });
+  }
+
+  return issues;
+}
+
 // --- Budget helpers ---------------------------------------------------------
 
 // Parse a loosely typed amount ("￥1,200", "1200.5 元", "300") into a
@@ -560,7 +706,9 @@ export function formatAmount(amount: number) {
   return `¥${text}`;
 }
 
-export type BudgetPerson = { name: string; paid: number; balance: number };
+// Each person's AA position: what they paid, their equal share of the total,
+// and the balance (paid - share). Positive balance = owed money back.
+export type BudgetPerson = { name: string; paid: number; share: number; balance: number };
 export type BudgetTransfer = { from: string; to: string; amount: number };
 
 export type CityBudgetSummary = {
@@ -572,19 +720,28 @@ export type CityBudgetSummary = {
   transfers: BudgetTransfer[];
 };
 
-const round2 = (value: number) => Math.round(value * 100) / 100;
+// Money is handled in integer cents throughout the settle-up so repeated
+// splitting never accumulates floating-point drift (0.1 + 0.2 !== 0.3); we
+// only divide back to yuan for display. See Spliit/SplitPro for the pattern.
+const toCents = (amount: number) => Math.round(amount * 100);
+const fromCents = (cents: number) => cents / 100;
 
-// Greedy minimal-ish settlement: repeatedly send the largest debt to the
-// largest credit until everyone is square.
-function settleBalances(people: BudgetPerson[]): BudgetTransfer[] {
-  const creditors = people
-    .filter((person) => person.balance > 0.01)
+type CentBalance = { name: string; balance: number };
+
+// Greedy minimal-transfer settlement over integer-cent balances: repeatedly
+// send the largest debt to the largest credit until everyone is square. Because
+// balances are exact cents that sum to zero, this needs no epsilon fuzzing and
+// terminates cleanly. Name is the deterministic tie-break so every device
+// produces the identical transfer list.
+function settleBalancesCents(balances: CentBalance[]): BudgetTransfer[] {
+  const creditors = balances
+    .filter((person) => person.balance > 0)
     .map((person) => ({ name: person.name, amount: person.balance }))
-    .sort((first, second) => second.amount - first.amount);
-  const debtors = people
-    .filter((person) => person.balance < -0.01)
+    .sort((first, second) => second.amount - first.amount || first.name.localeCompare(second.name));
+  const debtors = balances
+    .filter((person) => person.balance < 0)
     .map((person) => ({ name: person.name, amount: -person.balance }))
-    .sort((first, second) => second.amount - first.amount);
+    .sort((first, second) => second.amount - first.amount || first.name.localeCompare(second.name));
 
   const transfers: BudgetTransfer[] = [];
   let debtorIndex = 0;
@@ -593,25 +750,49 @@ function settleBalances(people: BudgetPerson[]): BudgetTransfer[] {
   while (debtorIndex < debtors.length && creditorIndex < creditors.length) {
     const debtor = debtors[debtorIndex];
     const creditor = creditors[creditorIndex];
-    const amount = round2(Math.min(debtor.amount, creditor.amount));
+    const amount = Math.min(debtor.amount, creditor.amount);
 
     if (amount > 0) {
-      transfers.push({ from: debtor.name, to: creditor.name, amount });
+      transfers.push({ from: debtor.name, to: creditor.name, amount: fromCents(amount) });
     }
 
     debtor.amount -= amount;
     creditor.amount -= amount;
 
-    if (debtor.amount <= 0.01) {
+    if (debtor.amount === 0) {
       debtorIndex += 1;
     }
 
-    if (creditor.amount <= 0.01) {
+    if (creditor.amount === 0) {
       creditorIndex += 1;
     }
   }
 
   return transfers;
+}
+
+// Split totalCents equally among the given names. Everyone owes
+// floor(total / n) cents, and the leftover cents (total mod n) are handed out
+// one each in a stable order (most-paid first, then by name) so the shares
+// always sum back to the exact total identically on every device.
+export function splitSharesCents(totalCents: number, orderedNames: string[]): Map<string, number> {
+  const shares = new Map<string, number>();
+  const count = orderedNames.length;
+
+  if (count === 0) {
+    return shares;
+  }
+
+  const baseShare = Math.floor(totalCents / count);
+  let remainder = totalCents - baseShare * count;
+
+  for (const name of orderedNames) {
+    const extra = remainder > 0 ? 1 : 0;
+    shares.set(name, baseShare + extra);
+    remainder -= extra;
+  }
+
+  return shares;
 }
 
 export function sortExpenses(expenses: Expense[]) {
@@ -624,37 +805,58 @@ export function sortExpenses(expenses: Expense[]) {
 // how much each person paid, their balance against an equal share, and who
 // should transfer what to square up.
 export function summarizeCityBudget(expenses: Expense[], members: string[]): CityBudgetSummary {
-  const total = expenses.reduce((sum, expense) => sum + expense.amount, 0);
-
   const categoryTotals = new Map<string, number>();
   const paidByName = new Map<string, number>();
+  let totalCents = 0;
+
   for (const expense of expenses) {
-    categoryTotals.set(expense.category, (categoryTotals.get(expense.category) ?? 0) + expense.amount);
+    const cents = toCents(expense.amount);
+    totalCents += cents;
+    categoryTotals.set(expense.category, (categoryTotals.get(expense.category) ?? 0) + cents);
     const payer = expense.payer || '我';
-    paidByName.set(payer, (paidByName.get(payer) ?? 0) + expense.amount);
+    paidByName.set(payer, (paidByName.get(payer) ?? 0) + cents);
   }
 
   const byCategory = Array.from(categoryTotals.entries())
-    .map(([category, amount]) => ({ category, amount }))
+    .map(([category, cents]) => ({ category, amount: fromCents(cents) }))
     .sort((first, second) => second.amount - first.amount);
 
   // Split across everyone in the group plus anyone who paid but isn't listed.
   const names = Array.from(new Set([...members, ...paidByName.keys()]));
-  const share = names.length > 0 ? total / names.length : 0;
-  const people: BudgetPerson[] = names
-    .map((name) => {
-      const paid = round2(paidByName.get(name) ?? 0);
-      return { name, paid, balance: round2(paid - share) };
-    })
-    .sort((first, second) => second.paid - first.paid);
+  const peopleCount = names.length;
+
+  // Stable order for the indivisible-remainder cents: most-paid first, then by
+  // name. Keeps the split deterministic across devices and reruns.
+  const orderedNames = [...names].sort((first, second) => {
+    const paidFirst = paidByName.get(first) ?? 0;
+    const paidSecond = paidByName.get(second) ?? 0;
+    return paidSecond - paidFirst || first.localeCompare(second);
+  });
+  const shareByName = splitSharesCents(totalCents, orderedNames);
+
+  const people: BudgetPerson[] = [];
+  const centBalances: CentBalance[] = [];
+  for (const name of names) {
+    const paidCents = paidByName.get(name) ?? 0;
+    const shareCents = shareByName.get(name) ?? 0;
+    const balanceCents = paidCents - shareCents;
+    people.push({
+      name,
+      paid: fromCents(paidCents),
+      share: fromCents(shareCents),
+      balance: fromCents(balanceCents),
+    });
+    centBalances.push({ name, balance: balanceCents });
+  }
+  people.sort((first, second) => second.paid - first.paid);
 
   return {
-    total,
+    total: fromCents(totalCents),
     count: expenses.length,
-    perPerson: names.length > 0 ? total / names.length : null,
+    perPerson: peopleCount > 0 ? fromCents(totalCents) / peopleCount : null,
     byCategory,
     people,
-    transfers: expenses.length > 0 ? settleBalances(people) : [],
+    transfers: expenses.length > 0 ? settleBalancesCents(centBalances) : [],
   };
 }
 

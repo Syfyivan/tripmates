@@ -43,6 +43,8 @@ import {
 import type { AiConfig, ProbeResult } from './src/services/ai';
 import { parseExpenseFromText, generatePackingList } from './src/services/aiFeatures';
 import type { ParsedExpense, PackingSuggestion } from './src/services/aiFeatures';
+import { getCityWeather, summarizeWeatherForPrompt } from './src/services/weather';
+import type { DailyWeather } from './src/services/weather';
 import { EntryKind, LocalCityState, CityEntry, CitySpace, Expense, PackingItem } from './src/types';
 import { tabs, tags, kindLabels, syncLabels, expenseCategories } from './src/constants';
 import type { UpdateStatus, CodexExportState } from './src/constants';
@@ -52,6 +54,8 @@ import {
   DeleteConfirmModal,
   GuideGeneratorPanel,
   ItineraryGeneratorPanel,
+  ItineraryCheckBanner,
+  WeatherStrip,
   ExpensePanel,
   PackingPanel,
   CityEditor,
@@ -79,6 +83,7 @@ import {
   normalizePlanDate,
   formatPlanDateLabel,
   groupPlanEntriesByDate,
+  checkItinerary,
   summarizeCityBudget,
   formatAmount,
   getPackingProgress,
@@ -118,6 +123,7 @@ function App() {
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
   const [filterTag, setFilterTag] = useState<string | null>(null);
+  const [itineraryChecksDismissed, setItineraryChecksDismissed] = useState(false);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<CityEntry | null>(null);
   const [codexExport, setCodexExport] = useState<CodexExportState | null>(null);
   const [cityName, setCityName] = useState('');
@@ -128,6 +134,7 @@ function App() {
   const [inviteCode, setInviteCode] = useState('');
   const [aiConfig, setAiConfig] = useState<AiConfig | null>(null);
   const [aiAvailable, setAiAvailable] = useState(false);
+  const [weather, setWeather] = useState<DailyWeather[] | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>(
     isOtaUpdateRuntimeAvailable() ? 'idle' : 'unsupported',
   );
@@ -272,6 +279,7 @@ function App() {
     // always starts from the full list.
     setSearchText('');
     setFilterTag(null);
+    setItineraryChecksDismissed(false);
   }, [activeTab, cityState.activeCityId]);
 
   const activeCity = useMemo(
@@ -328,6 +336,18 @@ function App() {
     [entriesForCity],
   );
 
+  const planEntriesForCity = useMemo(
+    () => entriesForCity.filter((entry) => entry.kind === 'plan'),
+    [entriesForCity],
+  );
+
+  // Local-only itinerary reflection: overlaps, over-full days, out-of-window
+  // dates, empty gap days. Surfaced as an ignorable banner on the plan tab.
+  const itineraryIssues = useMemo(
+    () => checkItinerary(activeCity, planEntriesForCity),
+    [activeCity, planEntriesForCity],
+  );
+
   const counts = useMemo(
     () => getCountsForCity(activeCity.id, cityState.entries),
     [activeCity.id, cityState.entries],
@@ -351,6 +371,35 @@ function App() {
   const packingProgress = useMemo(() => getPackingProgress(packingForCity), [packingForCity]);
 
   const activeTripStatus = getTripStatus(activeCity, getLocalDateIso());
+
+  // Open-Meteo forecast for the active city. Resolved by city name (cached), and
+  // silently hidden on any failure — no key, no native deps, OTA-friendly.
+  useEffect(() => {
+    let cancelled = false;
+    setWeather(null);
+
+    const name = activeCity.title.trim() || activeCity.destination.trim();
+
+    if (!name) {
+      return;
+    }
+
+    getCityWeather(name)
+      .then((result) => {
+        if (!cancelled) {
+          setWeather(result);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWeather(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCity.id, activeCity.title, activeCity.destination]);
 
   const normalizedDraftUrl = useMemo(
     () => (activeTab === 'idea' || activeTab === 'guide' ? normalizeSourceUrl(draftUrl) : ''),
@@ -717,6 +766,7 @@ function App() {
       dateRangeLabel: getCityDateRangeLabel(activeCity),
       days: getCityTripDays(activeCity),
       memberCount: activeCity.members.length,
+      weatherSummary: weather && weather.length > 0 ? summarizeWeatherForPrompt(weather) : undefined,
     });
   }
 
@@ -1616,6 +1666,10 @@ function App() {
           <CityEditor city={activeCity} onSave={updateCity} onCancel={() => setIsEditingCity(false)} />
         ) : null}
 
+        {weather && weather.length > 0 ? (
+          <WeatherStrip place={activeCity.title} daily={weather} />
+        ) : null}
+
         <ExpensePanel
           expenses={expensesForCity}
           summary={budgetSummary}
@@ -1848,6 +1902,13 @@ function App() {
             docCount={guideEntries.filter((entry) => entry.sourceUrl).length}
             defaultStartDate={activeCity.startDate ?? ''}
             onGenerate={handleGeneratePlanFromGuides}
+          />
+        ) : null}
+
+        {activeTab === 'plan' && !itineraryChecksDismissed ? (
+          <ItineraryCheckBanner
+            issues={itineraryIssues}
+            onDismiss={() => setItineraryChecksDismissed(true)}
           />
         ) : null}
 
