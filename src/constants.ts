@@ -24,8 +24,25 @@ export const syncLabels: Record<CityEntry['syncStatus'], string> = {
   error: '待重试',
 };
 
-export const appCapabilityVersion = '版本 1.0.0 · 功能 2026-06-22';
-export const updateSuccessSignal = '城市页出现「账本」面板、行程按天分组，就是新版本。';
+function padDatePart(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+export function appCapabilityVersion(createdAt: Date | null, isEmbeddedLaunch: boolean): string {
+  if (!createdAt || isEmbeddedLaunch) {
+    return '版本 1.0.0 · 内置包';
+  }
+
+  const date = [
+    createdAt.getFullYear(),
+    padDatePart(createdAt.getMonth() + 1),
+    padDatePart(createdAt.getDate()),
+  ].join('-');
+  const time = `${padDatePart(createdAt.getHours())}:${padDatePart(createdAt.getMinutes())}`;
+
+  return `版本 1.0.0 · 更新 ${date} ${time}`;
+}
+export const updateSuccessSignal = '首页出现「设置与帮助」、城市页可切换「内容 / 记账 / 打包」，就是新版本。';
 
 export type UpdateStatus = 'idle' | 'unsupported' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'error';
 export type CodexExportState = { token: string; expiresAt: string };

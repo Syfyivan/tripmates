@@ -68,6 +68,7 @@ import {
   Stat,
   MiniStat,
   UsageGuide,
+  Collapsible,
 } from './src/ui/components';
 import type { DaySuggestion } from './src/ui/components';
 import {
@@ -110,6 +111,7 @@ import { ErrorBoundary } from './src/ui/ErrorBoundary';
 
 function App() {
   const [screen, setScreen] = useState<'home' | 'detail'>('home');
+  const [detailSection, setDetailSection] = useState<'content' | 'expense' | 'packing'>('content');
   const [activeTab, setActiveTab] = useState<EntryKind>('idea');
   const [cityState, setCityState] = useState<LocalCityState>(defaultLocalState);
   const [isHydrated, setIsHydrated] = useState(false);
@@ -425,6 +427,7 @@ function App() {
     () => resolveDisplayName(nickname, session?.user.email ?? ''),
     [nickname, session],
   );
+  const accountStatusSummary = session ? `已登录 · ${selfDisplayName}` : '未登录 · 本地模式';
 
   // Open-Meteo forecast for the active city. Resolved by city name (cached), and
   // silently hidden on any failure — no key, no native deps, OTA-friendly.
@@ -481,6 +484,7 @@ function App() {
       activeCityId: cityId,
     }));
     setCodexExport(null);
+    setDetailSection('content');
     setActiveTab('idea');
     setIsEditingCity(false);
     resetDraft();
@@ -1532,6 +1536,185 @@ function App() {
     }
   }
 
+  function renderAccountPanel() {
+    return (
+      <View style={styles.remotePanel}>
+        <View style={styles.remoteHeader}>
+          <Text style={styles.sectionLabel}>账号与同步</Text>
+          {isRemoteBusy ? <ActivityIndicator color="#152033" /> : null}
+        </View>
+        <Text style={styles.codexExportText}>当前城市 · {activeCity.title}</Text>
+        {session ? (
+          <>
+            <Text style={styles.codexExportText}>已登录 · {session.user.email}</Text>
+            <Text style={styles.codexExportText}>
+              {ledgerSyncStatus === 'synced'
+                ? '账本与打包：已上云'
+                : ledgerSyncStatus === 'local'
+                  ? '账本与打包：本地模式（需在 Supabase 执行数据库升级 SQL）'
+                  : '账本与打包：同步后确认云端状态'}
+            </Text>
+            <View style={styles.actionRow}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRemoteBusy}
+                onPress={handleSyncCity}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  pressed && styles.secondaryButtonPressed,
+                  isRemoteBusy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>同步</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRemoteBusy}
+                onPress={handleSignOut}
+                style={({ pressed }) => [
+                  styles.iconButton,
+                  pressed && styles.secondaryButtonPressed,
+                  isRemoteBusy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.iconButtonText}>退</Text>
+              </Pressable>
+            </View>
+          </>
+        ) : otpSent ? (
+          <>
+            <TextInput
+              autoCapitalize="none"
+              inputMode="numeric"
+              keyboardType="number-pad"
+              maxLength={6}
+              value={otpCode}
+              onChangeText={setOtpCode}
+              placeholder="6 位邮箱验证码"
+              placeholderTextColor="#8a94a6"
+              style={styles.input}
+            />
+            <View style={styles.actionRow}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRemoteBusy}
+                onPress={handleVerifyLoginCode}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  pressed && styles.secondaryButtonPressed,
+                  isRemoteBusy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>登录</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRemoteBusy}
+                onPress={handleSendLoginCode}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  pressed && styles.secondaryButtonPressed,
+                  isRemoteBusy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>重发</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRemoteBusy}
+                onPress={handleResetLogin}
+                style={({ pressed }) => [
+                  styles.iconButton,
+                  pressed && styles.secondaryButtonPressed,
+                  isRemoteBusy && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.iconButtonText}>换</Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <>
+            <TextInput
+              autoCapitalize="none"
+              inputMode="email"
+              value={email}
+              onChangeText={setEmail}
+              placeholder="邮箱"
+              placeholderTextColor="#8a94a6"
+              style={styles.input}
+            />
+            <View style={styles.actionRow}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!isSupabaseConfigured || isRemoteBusy}
+                onPress={handleSendLoginCode}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  pressed && styles.secondaryButtonPressed,
+                  (!isSupabaseConfigured || isRemoteBusy) && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>发送验证码</Text>
+              </Pressable>
+            </View>
+          </>
+        )}
+        <View style={styles.joinRow}>
+          <TextInput
+            autoCapitalize="characters"
+            value={inviteCode}
+            onChangeText={setInviteCode}
+            placeholder="输入邀请码"
+            placeholderTextColor="#8a94a6"
+            style={[styles.input, styles.joinInput]}
+          />
+          <Pressable
+            accessibilityRole="button"
+            disabled={!session || isRemoteBusy}
+            onPress={handleJoinInvite}
+            style={({ pressed }) => [
+              styles.joinButton,
+              pressed && styles.primaryButtonPressed,
+              (!session || isRemoteBusy) && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.primaryButtonText}>加入</Text>
+          </Pressable>
+        </View>
+        <View style={styles.codexExportSection}>
+          <Text style={styles.inputLabel}>Codex 自动整理</Text>
+          <Text style={styles.codexExportText}>
+            登录后生成 15 分钟导出码。把导出码发给 Codex，Codex 就能读取当前城市已同步的灵感和攻略。
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={!session || isRemoteBusy}
+            onPress={handleCreateCodexExport}
+            style={({ pressed }) => [
+              styles.codexExportButton,
+              pressed && styles.secondaryButtonPressed,
+              (!session || isRemoteBusy) && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.secondaryButtonText}>生成 Codex 导出码</Text>
+          </Pressable>
+          {codexExport ? (
+            <View style={styles.codexTokenRow}>
+              <View>
+                <Text style={styles.codexTokenLabel}>导出码</Text>
+                <Text style={styles.codexToken}>{codexExport.token}</Text>
+              </View>
+              <Text style={styles.codexTokenMeta}>
+                {formatExportExpiry(codexExport.expiresAt)} 前有效
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
   const renderEntryCard = useCallback(
     (entry: CityEntry) => (
       <EntryCard
@@ -1573,48 +1756,12 @@ function App() {
           <View style={styles.header}>
             <View>
               <Text style={styles.kicker}>Tripmates</Text>
-              <Text style={styles.title}>城市旅行库</Text>
+              <Text style={styles.title}>我的旅行</Text>
             </View>
             <View style={styles.shareBadge}>
               <Text style={styles.shareBadgeText}>{cityState.cities.length} 城</Text>
             </View>
           </View>
-
-          <View style={styles.statusRow}>
-            <Text style={styles.statusPill}>{storageMessage}</Text>
-            <Text style={styles.statusPill}>{remoteMessage}</Text>
-          </View>
-
-          <UpdatePanel
-            status={updateStatus}
-            message={updateMessage}
-            onCheck={() => checkForAppUpdate(false)}
-            onRestart={applyDownloadedUpdate}
-          />
-
-          <View style={styles.homeIntro}>
-            <Text style={styles.homeIntroTitle}>先选城市，再整理攻略。</Text>
-            <Text style={styles.homeIntroText}>
-              每座城市都有自己的灵感、攻略、行程和回忆，适合慢慢积累成你和朋友的私人资料库。
-            </Text>
-          </View>
-
-          <UsageGuide />
-
-          <NicknamePanel
-            key={nickname}
-            nickname={nickname}
-            emailPrefix={session?.user.email ? session.user.email.split('@')[0] : ''}
-            onSave={handleSaveNickname}
-          />
-
-          <AiSettingsPanel
-            key={aiConfig?.baseUrl ?? 'ai-unconfigured'}
-            config={aiConfig}
-            available={aiAvailable}
-            onSave={handleSaveAiConfig}
-            onTest={handleTestAiConfig}
-          />
 
           <View style={styles.cityGrid}>
             {cityCards.map(({ city, counts: cityCounts, latestEntry, expenseTotal, packing, tripStatus }) => (
@@ -1659,33 +1806,69 @@ function App() {
             ))}
           </View>
 
-          <View style={styles.composer}>
-            <Text style={styles.sectionLabel}>新增城市</Text>
-            <TextInput
-              value={cityName}
-              onChangeText={setCityName}
-              placeholder="城市名，比如 东京"
-              placeholderTextColor="#8a94a6"
-              style={styles.input}
+          <Collapsible title="＋ 新增旅行" summary="创建城市卡片">
+            <View style={styles.composer}>
+              <Text style={styles.sectionLabel}>新增旅行</Text>
+              <TextInput
+                value={cityName}
+                onChangeText={setCityName}
+                placeholder="城市名，比如 东京"
+                placeholderTextColor="#8a94a6"
+                style={styles.input}
+              />
+              <TextInput
+                value={cityFocus}
+                onChangeText={setCityFocus}
+                placeholder="这个城市想整理什么，比如 咖啡 / 博物馆 / 住宿区"
+                placeholderTextColor="#8a94a6"
+                style={[styles.input, styles.cityFocusInput]}
+              />
+              <Pressable
+                accessibilityRole="button"
+                onPress={addCity}
+                style={({ pressed }) => [
+                  styles.primaryButton,
+                  pressed && styles.primaryButtonPressed,
+                ]}
+              >
+                <Text style={styles.primaryButtonText}>创建城市卡片</Text>
+              </Pressable>
+            </View>
+          </Collapsible>
+
+          <Collapsible title="⚙️ 设置与帮助" summary={accountStatusSummary}>
+            <View style={styles.statusRow}>
+              <Text style={styles.statusPill}>{storageMessage}</Text>
+              <Text style={styles.statusPill}>{remoteMessage}</Text>
+            </View>
+            <UpdatePanel
+              status={updateStatus}
+              message={updateMessage}
+              onCheck={() => checkForAppUpdate(false)}
+              onRestart={applyDownloadedUpdate}
             />
-            <TextInput
-              value={cityFocus}
-              onChangeText={setCityFocus}
-              placeholder="这个城市想整理什么，比如 咖啡 / 博物馆 / 住宿区"
-              placeholderTextColor="#8a94a6"
-              style={[styles.input, styles.cityFocusInput]}
+            <View style={styles.homeIntro}>
+              <Text style={styles.homeIntroTitle}>先选城市，再整理攻略。</Text>
+              <Text style={styles.homeIntroText}>
+                每座城市都有自己的灵感、攻略、行程和回忆，适合慢慢积累成你和朋友的私人资料库。
+              </Text>
+            </View>
+            <UsageGuide />
+            <NicknamePanel
+              key={nickname}
+              nickname={nickname}
+              emailPrefix={session?.user.email ? session.user.email.split('@')[0] : ''}
+              onSave={handleSaveNickname}
             />
-            <Pressable
-              accessibilityRole="button"
-              onPress={addCity}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                pressed && styles.primaryButtonPressed,
-              ]}
-            >
-              <Text style={styles.primaryButtonText}>创建城市卡片</Text>
-            </Pressable>
-          </View>
+            <AiSettingsPanel
+              key={aiConfig?.baseUrl ?? 'ai-unconfigured'}
+              config={aiConfig}
+              available={aiAvailable}
+              onSave={handleSaveAiConfig}
+              onTest={handleTestAiConfig}
+            />
+            {renderAccountPanel()}
+          </Collapsible>
         </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -1722,18 +1905,6 @@ function App() {
             <Text style={styles.backButtonText}>城市</Text>
           </Pressable>
         </View>
-
-        <View style={styles.statusRow}>
-          <Text style={styles.statusPill}>{storageMessage}</Text>
-          <Text style={styles.statusPill}>{remoteMessage}</Text>
-        </View>
-
-        <UpdatePanel
-          status={updateStatus}
-          message={updateMessage}
-          onCheck={() => checkForAppUpdate(false)}
-          onRestart={applyDownloadedUpdate}
-        />
 
         <View style={styles.cityPanel}>
           <View style={styles.citySummary}>
@@ -1795,212 +1966,63 @@ function App() {
           <WeatherStrip place={activeCity.title} daily={weather} />
         ) : null}
 
-        <ExpensePanel
-          expenses={expensesForCity}
-          summary={budgetSummary}
-          members={activeCity.members}
-          selfName={selfDisplayName}
-          onAdd={addExpense}
-          onUpdate={updateExpense}
-          onDelete={deleteExpense}
-          aiEnabled={aiAvailable}
-          onAiParse={handleAiParseExpense}
-        />
+        <View style={styles.segmentedControl}>
+          {([
+            ['content', '内容'],
+            ['expense', '记账'],
+            ['packing', '打包'],
+          ] as const).map(([key, label]) => {
+            const isActive = detailSection === key;
 
-        <PackingPanel
-          items={packingForCity}
-          progress={packingProgress}
-          draft={packingDraft}
-          onDraftChange={setPackingDraft}
-          onAdd={addPackingItem}
-          onToggle={togglePackingItem}
-          onDelete={deletePackingItem}
-          aiEnabled={aiAvailable}
-          onAiGenerate={handleAiGeneratePacking}
-          onAddMany={addPackingItems}
-        />
-
-        <View style={styles.guidePanel}>
-          <Text style={styles.sectionLabel}>怎么放内容</Text>
-          <Text style={styles.guideText}>
-            灵感先丢一句话或小红书、抖音链接；攻略可以关联飞书文档；行程可以按攻略生成草稿；回忆放回来后想留下的瞬间。
-          </Text>
+            return (
+              <Pressable
+                key={key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                onPress={() => setDetailSection(key)}
+                style={[styles.segmentButton, isActive && styles.segmentButtonActive]}
+              >
+                <Text style={[styles.segmentText, isActive && styles.segmentTextActive]}>{label}</Text>
+              </Pressable>
+            );
+          })}
         </View>
 
-        <View style={styles.remotePanel}>
-          <View style={styles.remoteHeader}>
-            <Text style={styles.sectionLabel}>共享空间</Text>
-            {isRemoteBusy ? <ActivityIndicator color="#152033" /> : null}
-          </View>
-          {session ? (
-            <>
-              <Text style={styles.codexExportText}>已登录 · {session.user.email}</Text>
-              <Text style={styles.codexExportText}>
-                {ledgerSyncStatus === 'synced'
-                  ? '账本与打包：已上云'
-                  : ledgerSyncStatus === 'local'
-                    ? '账本与打包：本地模式（需在 Supabase 执行数据库升级 SQL）'
-                    : '账本与打包：同步后确认云端状态'}
-              </Text>
-              <View style={styles.actionRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={isRemoteBusy}
-                  onPress={handleSyncCity}
-                  style={({ pressed }) => [
-                    styles.secondaryButton,
-                    pressed && styles.secondaryButtonPressed,
-                    isRemoteBusy && styles.buttonDisabled,
-                  ]}
-                >
-                  <Text style={styles.secondaryButtonText}>同步</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={isRemoteBusy}
-                  onPress={handleSignOut}
-                  style={({ pressed }) => [
-                    styles.iconButton,
-                    pressed && styles.secondaryButtonPressed,
-                    isRemoteBusy && styles.buttonDisabled,
-                  ]}
-                >
-                  <Text style={styles.iconButtonText}>退</Text>
-                </Pressable>
-              </View>
-            </>
-          ) : otpSent ? (
-            <>
-              <TextInput
-                autoCapitalize="none"
-                inputMode="numeric"
-                keyboardType="number-pad"
-                maxLength={6}
-                value={otpCode}
-                onChangeText={setOtpCode}
-                placeholder="6 位邮箱验证码"
-                placeholderTextColor="#8a94a6"
-                style={styles.input}
-              />
-              <View style={styles.actionRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={isRemoteBusy}
-                  onPress={handleVerifyLoginCode}
-                  style={({ pressed }) => [
-                    styles.secondaryButton,
-                    pressed && styles.secondaryButtonPressed,
-                    isRemoteBusy && styles.buttonDisabled,
-                  ]}
-                >
-                  <Text style={styles.secondaryButtonText}>登录</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={isRemoteBusy}
-                  onPress={handleSendLoginCode}
-                  style={({ pressed }) => [
-                    styles.secondaryButton,
-                    pressed && styles.secondaryButtonPressed,
-                    isRemoteBusy && styles.buttonDisabled,
-                  ]}
-                >
-                  <Text style={styles.secondaryButtonText}>重发</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={isRemoteBusy}
-                  onPress={handleResetLogin}
-                  style={({ pressed }) => [
-                    styles.iconButton,
-                    pressed && styles.secondaryButtonPressed,
-                    isRemoteBusy && styles.buttonDisabled,
-                  ]}
-                >
-                  <Text style={styles.iconButtonText}>换</Text>
-                </Pressable>
-              </View>
-            </>
-          ) : (
-            <>
-              <TextInput
-                autoCapitalize="none"
-                inputMode="email"
-                value={email}
-                onChangeText={setEmail}
-                placeholder="邮箱"
-                placeholderTextColor="#8a94a6"
-                style={styles.input}
-              />
-              <View style={styles.actionRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={!isSupabaseConfigured || isRemoteBusy}
-                  onPress={handleSendLoginCode}
-                  style={({ pressed }) => [
-                    styles.secondaryButton,
-                    pressed && styles.secondaryButtonPressed,
-                    (!isSupabaseConfigured || isRemoteBusy) && styles.buttonDisabled,
-                  ]}
-                >
-                  <Text style={styles.secondaryButtonText}>发送验证码</Text>
-                </Pressable>
-              </View>
-            </>
-          )}
-          <View style={styles.joinRow}>
-            <TextInput
-              autoCapitalize="characters"
-              value={inviteCode}
-              onChangeText={setInviteCode}
-              placeholder="输入邀请码"
-              placeholderTextColor="#8a94a6"
-              style={[styles.input, styles.joinInput]}
+        {detailSection === 'expense' ? (
+          <View style={styles.detailModule}>
+            <ExpensePanel
+              expenses={expensesForCity}
+              summary={budgetSummary}
+              members={activeCity.members}
+              selfName={selfDisplayName}
+              onAdd={addExpense}
+              onUpdate={updateExpense}
+              onDelete={deleteExpense}
+              aiEnabled={aiAvailable}
+              onAiParse={handleAiParseExpense}
             />
-            <Pressable
-              accessibilityRole="button"
-              disabled={!session || isRemoteBusy}
-              onPress={handleJoinInvite}
-              style={({ pressed }) => [
-                styles.joinButton,
-                pressed && styles.primaryButtonPressed,
-                (!session || isRemoteBusy) && styles.buttonDisabled,
-              ]}
-            >
-              <Text style={styles.primaryButtonText}>加入</Text>
-            </Pressable>
           </View>
-          <View style={styles.codexExportSection}>
-            <Text style={styles.inputLabel}>Codex 自动整理</Text>
-            <Text style={styles.codexExportText}>
-              登录后生成 15 分钟导出码。把导出码发给 Codex，Codex 就能读取当前城市已同步的灵感和攻略。
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={!session || isRemoteBusy}
-              onPress={handleCreateCodexExport}
-              style={({ pressed }) => [
-                styles.codexExportButton,
-                pressed && styles.secondaryButtonPressed,
-                (!session || isRemoteBusy) && styles.buttonDisabled,
-              ]}
-            >
-              <Text style={styles.secondaryButtonText}>生成 Codex 导出码</Text>
-            </Pressable>
-            {codexExport ? (
-              <View style={styles.codexTokenRow}>
-                <View>
-                  <Text style={styles.codexTokenLabel}>导出码</Text>
-                  <Text style={styles.codexToken}>{codexExport.token}</Text>
-                </View>
-                <Text style={styles.codexTokenMeta}>
-                  {formatExportExpiry(codexExport.expiresAt)} 前有效
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        </View>
+        ) : null}
 
+        {detailSection === 'packing' ? (
+          <View style={styles.detailModule}>
+            <PackingPanel
+              items={packingForCity}
+              progress={packingProgress}
+              draft={packingDraft}
+              onDraftChange={setPackingDraft}
+              onAdd={addPackingItem}
+              onToggle={togglePackingItem}
+              onDelete={deletePackingItem}
+              aiEnabled={aiAvailable}
+              onAiGenerate={handleAiGeneratePacking}
+              onAddMany={addPackingItems}
+            />
+          </View>
+        ) : null}
+
+        {detailSection === 'content' ? (
+          <>
         <View style={styles.segmentedControl}>
           {tabs.map((tab) => {
             const isActive = activeTab === tab.key;
@@ -2022,20 +2044,24 @@ function App() {
         </View>
 
         {activeTab === 'guide' ? (
-          <GuideGeneratorPanel
-            ideaCount={ideaEntries.length}
-            onGenerate={handleGenerateGuideFromIdeas}
-          />
+          <Collapsible title="✨ 从灵感生成攻略" summary={`${ideaEntries.length} 条灵感`}>
+            <GuideGeneratorPanel
+              ideaCount={ideaEntries.length}
+              onGenerate={handleGenerateGuideFromIdeas}
+            />
+          </Collapsible>
         ) : null}
 
         {activeTab === 'plan' ? (
-          <ItineraryGeneratorPanel
-            key={activeCity.id}
-            guideCount={guideEntries.length}
-            docCount={guideEntries.filter((entry) => entry.sourceUrl).length}
-            defaultStartDate={activeCity.startDate ?? ''}
-            onGenerate={handleGeneratePlanFromGuides}
-          />
+          <Collapsible title="✨ 从攻略生成行程" summary={`${guideEntries.length} 条攻略`}>
+            <ItineraryGeneratorPanel
+              key={activeCity.id}
+              guideCount={guideEntries.length}
+              docCount={guideEntries.filter((entry) => entry.sourceUrl).length}
+              defaultStartDate={activeCity.startDate ?? ''}
+              onGenerate={handleGeneratePlanFromGuides}
+            />
+          </Collapsible>
         ) : null}
 
         {activeTab === 'plan' && !itineraryChecksDismissed ? (
@@ -2046,16 +2072,24 @@ function App() {
         ) : null}
 
         {activeTab === 'plan' && aiAvailable ? (
-          <DaySuggestPanel
-            key={activeCity.id}
-            defaultDate={planDayDates[0] ?? activeCity.startDate ?? ''}
-            dayOptions={planDayDates}
-            onSuggest={handleAiSuggestDay}
-            onAdopt={adoptDaySuggestions}
-          />
+          <Collapsible title="✨ AI 建议这一天" summary="按天气补充活动">
+            <DaySuggestPanel
+              key={activeCity.id}
+              defaultDate={planDayDates[0] ?? activeCity.startDate ?? ''}
+              dayOptions={planDayDates}
+              onSuggest={handleAiSuggestDay}
+              onAdopt={adoptDaySuggestions}
+            />
+          </Collapsible>
         ) : null}
 
-        <View style={styles.composer}>
+        <Collapsible
+          key={`${activeTab}-${editingEntryId ?? 'add'}`}
+          title={editingEntryId ? `编辑${kindLabels[activeTab]}` : `＋ 添加${kindLabels[activeTab]}`}
+          summary={editingEntryId ? '正在编辑' : '展开表单'}
+          defaultOpen={Boolean(editingEntryId)}
+        >
+          <View style={styles.composer}>
           <Text style={styles.sectionLabel}>
             {editingEntryId ? `编辑${kindLabels[activeTab]}` : getComposerTitle(activeTab)}
           </Text>
@@ -2210,7 +2244,8 @@ function App() {
               <Text style={styles.primaryButtonText}>添加</Text>
             </Pressable>
           )}
-        </View>
+          </View>
+        </Collapsible>
 
         <View style={styles.listHeader}>
           <Text style={styles.sectionTitle}>{kindLabels[activeTab]}</Text>
@@ -2300,6 +2335,8 @@ function App() {
               ))
             : visibleEntries.map(renderEntryCard)}
         </View>
+          </>
+        ) : null}
       </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

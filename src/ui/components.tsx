@@ -1,16 +1,17 @@
 import { memo, useCallback, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { CityEntry, CitySpace, Expense, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
-import { kindLabels, syncLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
+import { kindLabels, syncLabels, updateSuccessSignal, expenseCategories } from '../constants';
 import { buildMapUrl, clipText, formatAmount, formatPlanDateLabel, getLinkSourceName, normalizeAmountInput } from '../lib/helpers';
 import type { CityBudgetSummary, ItineraryIssue } from '../lib/helpers';
 import { packingTemplates, mergePackingTemplates } from '../data/packingTemplates';
 import type { AiConfig, ProbeResult } from '../services/ai';
 import type { ParsedExpense, PackingSuggestion, DayActivitySuggestion } from '../services/aiFeatures';
 import type { DailyWeather } from '../services/weather';
-import { getUpdateRuntimeLabel } from '../lib/updates';
+import { getAppCapabilityVersion, getUpdateRuntimeLabel } from '../lib/updates';
 import { styles } from './styles';
 
 export function UpdatePanel({
@@ -38,11 +39,11 @@ export function UpdatePanel({
         </View>
         <Text style={styles.updateMessage}>{message}</Text>
         <Text style={styles.updateMeta}>{getUpdateRuntimeLabel()}</Text>
-        <Text style={styles.updateMeta}>{appCapabilityVersion}</Text>
+        <Text style={styles.updateMeta}>{getAppCapabilityVersion()}</Text>
         <View style={styles.updateHelpBox}>
           <Text style={styles.updateHelpText}>{updateSuccessSignal}</Text>
           <Text style={styles.updateHelpText}>
-            如果还显示“添加到灵感”，点检查更新；下载后必须点“重启更新”。
+            如果首页还没有“设置与帮助”，点检查更新；下载后必须点“重启更新”。
           </Text>
           <Text style={styles.updateHelpText}>
             仍无变化时，安装最新 Android preview APK。
@@ -64,6 +65,67 @@ export function UpdatePanel({
           {buttonLabel}
         </Text>
       </Pressable>
+    </View>
+  );
+}
+
+export function Collapsible({
+  title,
+  summary,
+  defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
+  inline = false,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  inline?: boolean;
+  children: ReactNode;
+}) {
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const isOpen = isControlled ? controlledOpen : localOpen;
+
+  function toggle() {
+    const nextOpen = !isOpen;
+
+    if (!isControlled) {
+      setLocalOpen(nextOpen);
+    }
+
+    onOpenChange?.(nextOpen);
+  }
+
+  return (
+    <View style={[styles.collapsible, inline && styles.collapsibleInline]}>
+      <Pressable
+        aria-expanded={isOpen}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: isOpen }}
+        onPress={toggle}
+        style={({ pressed }) => [
+          styles.collapsibleHeader,
+          inline && styles.collapsibleHeaderInline,
+          pressed && styles.collapsibleHeaderPressed,
+        ]}
+      >
+        <Text style={styles.collapsibleTitle}>{title}</Text>
+        <View style={styles.collapsibleMetaRow}>
+          {summary ? (
+            <Text style={styles.collapsibleSummary} numberOfLines={1}>
+              {summary}
+            </Text>
+          ) : null}
+          <Text style={styles.collapsibleChevron}>{isOpen ? '▾' : '▸'}</Text>
+        </View>
+      </Pressable>
+      {isOpen ? (
+        <View style={[styles.collapsibleBody, inline && styles.collapsibleBodyInline]}>{children}</View>
+      ) : null}
     </View>
   );
 }
@@ -789,8 +851,13 @@ export function ExpensePanel({
               ))}
             </View>
           ) : null}
-          {summary.transfers.length > 0 ? (
-            <View style={styles.settleSection}>
+          {summary.people.length > 0 ? (
+            <Collapsible
+              title="💸 结算"
+              summary={summary.transfers.length > 0 ? `${summary.transfers.length} 笔转账可结清` : '已结清'}
+              inline
+            >
+              <View style={styles.settleSection}>
               <Text style={styles.settleLabel}>谁付了多少</Text>
               {summary.people.map((person) => (
                 <View key={person.name} style={styles.settleRow}>
@@ -834,6 +901,9 @@ export function ExpensePanel({
               {settleMode === 'transfers' ? (
                 <>
                   <Text style={styles.settleLabel}>怎么结清（转账最少）</Text>
+                  {summary.transfers.length === 0 ? (
+                    <Text style={styles.settleTransfer}>大家已经结清，不需要再转账。</Text>
+                  ) : null}
                   {summary.transfers.map((transfer, index) => (
                     <Text
                       key={`${transfer.from}-${transfer.to}-${index}`}
@@ -867,20 +937,18 @@ export function ExpensePanel({
                   ))}
                 </>
               )}
-            </View>
+              </View>
+            </Collapsible>
           ) : null}
         </>
       ) : (
         <Text style={styles.expenseEmpty}>旅途中随手记一笔，谁付的、花了多少，最后自动算 AA。</Text>
       )}
 
-      <View style={styles.expenseForm}>
-        {aiEnabled && onAiParse ? (
+      {aiEnabled && onAiParse ? (
+        <Collapsible title="✨ AI 记一笔" summary={aiBusy ? '解析中…' : '一句话填表'} inline>
           <View style={styles.aiInlineBox}>
-            <View style={styles.aiInlineHeaderRow}>
-              <Text style={styles.aiInlineTitle}>AI 记一笔</Text>
-              {aiBusy ? <ActivityIndicator color="#2f4a75" /> : null}
-            </View>
+            {aiBusy ? <ActivityIndicator color="#2f4a75" /> : null}
             <TextInput
               value={aiText}
               onChangeText={setAiText}
@@ -904,7 +972,10 @@ export function ExpensePanel({
             {aiHint ? <Text style={styles.aiResultText}>{aiHint}</Text> : null}
             {aiError ? <Text style={styles.aiErrorText}>{aiError}</Text> : null}
           </View>
-        ) : null}
+        </Collapsible>
+      ) : null}
+
+      <View style={styles.expenseForm}>
         <View style={styles.expenseInputRow}>
           <TextInput
             value={title}
@@ -1288,19 +1359,14 @@ export function PackingPanel({
           {progress.total > 0 ? `${progress.done}/${progress.total} 已收拾` : '还没有条目'}
         </Text>
       </View>
-      <View style={styles.aiInlineBox}>
-        <View style={styles.aiInlineHeaderRow}>
-          <Text style={styles.aiInlineTitle}>从模板添加</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setTemplateOpen((value) => !value)}
-            style={({ pressed }) => [styles.packingDelete, pressed && styles.secondaryButtonPressed]}
-          >
-            <Text style={styles.packingDeleteText}>{templateOpen ? '收起' : '展开'}</Text>
-          </Pressable>
-        </View>
-        {templateOpen ? (
-          <>
+      <Collapsible
+        title="🧳 从模板添加"
+        summary={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '按场景选择'}
+        open={templateOpen}
+        onOpenChange={setTemplateOpen}
+        inline
+      >
+        <View style={styles.aiInlineBox}>
             <Text style={styles.aiHelpText}>选场景（可多选），合并去重后勾选加入清单（已有的自动去重）。</Text>
             <View style={styles.aiSuggestChipRow}>
               {packingTemplates.map((template) => {
@@ -1355,15 +1421,12 @@ export function PackingPanel({
                 <Text style={styles.aiActionButtonText}>加入清单（{pickedItems.length}）</Text>
               </Pressable>
             ) : null}
-          </>
-        ) : null}
-      </View>
+        </View>
+      </Collapsible>
       {aiEnabled && onAiGenerate ? (
-        <View style={styles.aiInlineBox}>
-          <View style={styles.aiInlineHeaderRow}>
-            <Text style={styles.aiInlineTitle}>AI 生成清单</Text>
-            {aiBusy ? <ActivityIndicator color="#2f4a75" /> : null}
-          </View>
+        <Collapsible title="✨ AI 生成清单" summary={aiBusy ? '生成中…' : '按行程生成'} inline>
+          <View style={styles.aiInlineBox}>
+          {aiBusy ? <ActivityIndicator color="#2f4a75" /> : null}
           <Text style={styles.aiHelpText}>按目的地、天数和人数生成建议，勾选后合并进下面的清单（已有的自动去重）。</Text>
           <Pressable
             accessibilityRole="button"
@@ -1419,7 +1482,8 @@ export function PackingPanel({
               <Text style={styles.aiActionButtonText}>加入清单（{selected.length}）</Text>
             </Pressable>
           ) : null}
-        </View>
+          </View>
+        </Collapsible>
       ) : null}
       {progress.total > 0 ? (
         <View style={styles.packingBarTrack}>
@@ -1683,4 +1747,3 @@ export function AiSettingsPanel({
     </View>
   );
 }
-
