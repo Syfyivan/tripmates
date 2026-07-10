@@ -28,13 +28,23 @@ import {
   joinCityByInvite,
   pushActiveCity,
   syncActiveCity,
-  sendLoginLink,
+  sendLoginCode,
+  verifyLoginCode,
   signOut,
   subscribeToAuthChanges,
 } from './src/services/citySync';
 import { loadLocalCityState, saveLocalCityState } from './src/storage/localCityStore';
+import {
+  loadAiConfig,
+  saveAiConfig,
+  probe as probeAi,
+  isAiConfigUsable,
+} from './src/services/ai';
+import type { AiConfig, ProbeResult } from './src/services/ai';
+import { parseExpenseFromText, generatePackingList } from './src/services/aiFeatures';
+import type { ParsedExpense, PackingSuggestion } from './src/services/aiFeatures';
 import { EntryKind, LocalCityState, CityEntry, CitySpace, Expense, PackingItem } from './src/types';
-import { tabs, tags, kindLabels, syncLabels } from './src/constants';
+import { tabs, tags, kindLabels, syncLabels, expenseCategories } from './src/constants';
 import type { UpdateStatus, CodexExportState } from './src/constants';
 import { styles } from './src/ui/styles';
 import {
@@ -45,6 +55,7 @@ import {
   ExpensePanel,
   PackingPanel,
   CityEditor,
+  AiSettingsPanel,
   Stat,
   MiniStat,
   UsageGuide,
@@ -74,6 +85,9 @@ import {
   sortPackingItems,
   sortExpenses,
   getTripStatus,
+  getLocalDateIso,
+  getCityTripDays,
+  getCityDateRangeLabel,
   buildMapUrl,
   clipText,
   buildCityMarkdown,
@@ -109,7 +123,11 @@ function App() {
   const [cityName, setCityName] = useState('');
   const [cityFocus, setCityFocus] = useState('');
   const [email, setEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
+  const [aiConfig, setAiConfig] = useState<AiConfig | null>(null);
+  const [aiAvailable, setAiAvailable] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>(
     isOtaUpdateRuntimeAvailable() ? 'idle' : 'unsupported',
   );
@@ -156,6 +174,47 @@ function App() {
       .then(() => setStorageMessage('本机已保存'))
       .catch(() => setStorageMessage('本机保存失败'));
   }, [isHydrated, cityState]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    loadAiConfig()
+      .then((config) => {
+        if (!isMounted) {
+          return;
+        }
+
+        setAiConfig(config);
+
+        if (!isAiConfigUsable(config)) {
+          setAiAvailable(false);
+          return;
+        }
+
+        // Liveness check decides whether AI entry points show at all.
+        probeAi(config)
+          .then((result) => {
+            if (isMounted) {
+              setAiAvailable(result.ok);
+            }
+          })
+          .catch(() => {
+            if (isMounted) {
+              setAiAvailable(false);
+            }
+          });
+      })
+      .catch(() => {
+        if (isMounted) {
+          setAiConfig(null);
+          setAiAvailable(false);
+        }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -291,7 +350,7 @@ function App() {
 
   const packingProgress = useMemo(() => getPackingProgress(packingForCity), [packingForCity]);
 
-  const activeTripStatus = getTripStatus(activeCity, new Date().toISOString());
+  const activeTripStatus = getTripStatus(activeCity, getLocalDateIso());
 
   const normalizedDraftUrl = useMemo(
     () => (activeTab === 'idea' || activeTab === 'guide' ? normalizeSourceUrl(draftUrl) : ''),
@@ -308,7 +367,7 @@ function App() {
           .filter((expense) => expense.cityId === city.id)
           .reduce((sum, expense) => sum + expense.amount, 0),
         packing: getPackingProgress(cityState.packing.filter((item) => item.cityId === city.id)),
-        tripStatus: getTripStatus(city, new Date().toISOString()),
+        tripStatus: getTripStatus(city, getLocalDateIso()),
       })),
     [cityState.entries, cityState.cities, cityState.expenses, cityState.packing],
   );
@@ -553,6 +612,112 @@ function App() {
       ...current,
       packing: current.packing.filter((item) => item.id !== itemId),
     }));
+  }
+
+  function addPackingItems(labels: string[]) {
+    const now = new Date().toISOString();
+
+    setCityState((current) => {
+      const existing = new Set(
+        current.packing
+          .filter((item) => item.cityId === activeCity.id)
+          .map((item) => item.label.trim().toLowerCase()),
+      );
+      const additions: PackingItem[] = [];
+
+      for (const raw of labels) {
+        const label = raw.trim();
+        const key = label.toLowerCase();
+
+        if (!label || existing.has(key)) {
+          continue;
+        }
+
+        existing.add(key);
+        additions.push({
+          id: `pack-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${additions.length}`,
+          cityId: activeCity.id,
+          label,
+          done: false,
+          author: session?.user.email ?? '我',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      if (additions.length === 0) {
+        return current;
+      }
+
+      return { ...current, packing: [...additions, ...current.packing] };
+    });
+
+    setStorageMessage('已把 AI 清单合并进打包');
+  }
+
+  async function handleSaveAiConfig(input: { baseUrl: string; model: string; apiKey: string }) {
+    const nextConfig: AiConfig = {
+      baseUrl: input.baseUrl,
+      model: input.model,
+      apiKey: input.apiKey,
+    };
+
+    await saveAiConfig(nextConfig);
+    const stored = await loadAiConfig();
+    setAiConfig(stored);
+
+    if (!isAiConfigUsable(stored)) {
+      setAiAvailable(false);
+      setStorageMessage('已清空 AI 配置');
+      return;
+    }
+
+    const result = await probeAi(stored);
+    setAiAvailable(result.ok);
+    setStorageMessage(result.ok ? 'AI 助手已连接' : 'AI 已保存，但暂时连不上');
+  }
+
+  async function handleTestAiConfig(input: {
+    baseUrl: string;
+    model: string;
+    apiKey: string;
+  }): Promise<ProbeResult> {
+    // A one-off connectivity test of *unsaved* inputs must not flip the global
+    // AI availability: doing so either turns AI entry points on while aiConfig
+    // is still stale/null (calls then silently no-op) or turns off a working
+    // saved config after a typo'd test. Availability tracks the saved config
+    // only (see the mount effect and handleSaveAiConfig).
+    const result = await probeAi({
+      baseUrl: input.baseUrl,
+      model: input.model || 'qwen3:4b',
+      apiKey: input.apiKey,
+    });
+    return result;
+  }
+
+  async function handleAiParseExpense(text: string): Promise<ParsedExpense | null> {
+    if (!isAiConfigUsable(aiConfig)) {
+      return null;
+    }
+
+    return parseExpenseFromText(aiConfig, text, {
+      todayIso: getLocalDateIso(),
+      members: activeCity.members.length > 0 ? activeCity.members : ['我'],
+      categories: expenseCategories,
+    });
+  }
+
+  async function handleAiGeneratePacking(): Promise<PackingSuggestion[]> {
+    if (!isAiConfigUsable(aiConfig)) {
+      return [];
+    }
+
+    return generatePackingList(aiConfig, {
+      destination: activeCity.destination,
+      dateRangeLabel: getCityDateRangeLabel(activeCity),
+      days: getCityTripDays(activeCity),
+      memberCount: activeCity.members.length,
+    });
   }
 
   type ExpenseInput = { title: string; amount: number; payer: string; category: string; date: string };
@@ -932,7 +1097,7 @@ function App() {
     }
   }
 
-  async function handleSendLoginLink() {
+  async function handleSendLoginCode() {
     const normalizedEmail = email.trim();
 
     if (!normalizedEmail) {
@@ -941,16 +1106,53 @@ function App() {
     }
 
     setIsRemoteBusy(true);
-    setRemoteMessage('正在发送登录链接');
+    setRemoteMessage('正在发送验证码');
 
     try {
-      await sendLoginLink(normalizedEmail);
-      setRemoteMessage('登录链接已发送');
+      await sendLoginCode(normalizedEmail);
+      setOtpCode('');
+      setOtpSent(true);
+      setRemoteMessage('验证码已发送到邮箱，请查收 6 位数字');
     } catch (error) {
       setRemoteMessage(error instanceof Error ? error.message : '发送失败');
     } finally {
       setIsRemoteBusy(false);
     }
+  }
+
+  async function handleVerifyLoginCode() {
+    const normalizedEmail = email.trim();
+    const token = otpCode.trim();
+
+    if (!/^\d{6}$/.test(token)) {
+      setRemoteMessage('请输入 6 位验证码');
+      return;
+    }
+
+    setIsRemoteBusy(true);
+    setRemoteMessage('正在验证验证码');
+
+    try {
+      const verifiedSession = await verifyLoginCode(normalizedEmail, token);
+
+      if (verifiedSession) {
+        setSession(verifiedSession);
+      }
+
+      setOtpCode('');
+      setOtpSent(false);
+      setRemoteMessage('登录成功');
+    } catch (error) {
+      setRemoteMessage(error instanceof Error ? error.message : '验证码不正确或已过期');
+    } finally {
+      setIsRemoteBusy(false);
+    }
+  }
+
+  function handleResetLogin() {
+    setOtpSent(false);
+    setOtpCode('');
+    setRemoteMessage('请重新输入邮箱');
   }
 
   async function handleSignOut() {
@@ -960,6 +1162,8 @@ function App() {
       await signOut();
       setSession(null);
       setCodexExport(null);
+      setOtpSent(false);
+      setOtpCode('');
       setRemoteMessage('已退出登录');
     } catch (error) {
       setRemoteMessage(error instanceof Error ? error.message : '退出失败');
@@ -1037,13 +1241,20 @@ function App() {
 
     try {
       const remoteCity = await joinCityByInvite(code);
+
+      // Auto-add the joiner to the city's member roster so AA split (which is
+      // driven by members) counts them. Non-owners can't persist member_names
+      // remotely under RLS, so this merge is applied to the local copy.
+      const selfName = session.user.email ?? '';
+      const joinedCity =
+        selfName && !remoteCity.city.members.includes(selfName)
+          ? { ...remoteCity.city, members: [...remoteCity.city.members, selfName] }
+          : remoteCity.city;
+
       setCityState((current) => ({
         version: 6,
-        activeCityId: remoteCity.city.id,
-        cities: [
-          remoteCity.city,
-          ...current.cities.filter((city) => city.id !== remoteCity.city.id),
-        ],
+        activeCityId: joinedCity.id,
+        cities: [joinedCity, ...current.cities.filter((city) => city.id !== joinedCity.id)],
         entries: [
           ...remoteCity.entries,
           ...current.entries.filter((entry) => entry.cityId !== remoteCity.city.id),
@@ -1221,6 +1432,14 @@ function App() {
           </View>
 
           <UsageGuide />
+
+          <AiSettingsPanel
+            key={aiConfig?.baseUrl ?? 'ai-unconfigured'}
+            config={aiConfig}
+            available={aiAvailable}
+            onSave={handleSaveAiConfig}
+            onTest={handleTestAiConfig}
+          />
 
           <View style={styles.cityGrid}>
             {cityCards.map(({ city, counts: cityCounts, latestEntry, expenseTotal, packing, tripStatus }) => (
@@ -1404,6 +1623,8 @@ function App() {
           onAdd={addExpense}
           onUpdate={updateExpense}
           onDelete={deleteExpense}
+          aiEnabled={aiAvailable}
+          onAiParse={handleAiParseExpense}
         />
 
         <PackingPanel
@@ -1414,6 +1635,9 @@ function App() {
           onAdd={addPackingItem}
           onToggle={togglePackingItem}
           onDelete={deletePackingItem}
+          aiEnabled={aiAvailable}
+          onAiGenerate={handleAiGeneratePacking}
+          onAddMany={addPackingItems}
         />
 
         <View style={styles.guidePanel}>
@@ -1428,53 +1652,115 @@ function App() {
             <Text style={styles.sectionLabel}>共享空间</Text>
             {isRemoteBusy ? <ActivityIndicator color="#152033" /> : null}
           </View>
-          <TextInput
-            autoCapitalize="none"
-            inputMode="email"
-            value={email}
-            onChangeText={setEmail}
-            placeholder="邮箱"
-            placeholderTextColor="#8a94a6"
-            style={styles.input}
-          />
-          <View style={styles.actionRow}>
-            <Pressable
-              accessibilityRole="button"
-              disabled={!isSupabaseConfigured || isRemoteBusy}
-              onPress={handleSendLoginLink}
-              style={({ pressed }) => [
-                styles.secondaryButton,
-                pressed && styles.secondaryButtonPressed,
-                (!isSupabaseConfigured || isRemoteBusy) && styles.buttonDisabled,
-              ]}
-            >
-              <Text style={styles.secondaryButtonText}>登录链接</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              disabled={!session || isRemoteBusy}
-              onPress={handleSyncCity}
-              style={({ pressed }) => [
-                styles.secondaryButton,
-                pressed && styles.secondaryButtonPressed,
-                (!session || isRemoteBusy) && styles.buttonDisabled,
-              ]}
-            >
-              <Text style={styles.secondaryButtonText}>同步</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              disabled={!session || isRemoteBusy}
-              onPress={handleSignOut}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.secondaryButtonPressed,
-                (!session || isRemoteBusy) && styles.buttonDisabled,
-              ]}
-            >
-              <Text style={styles.iconButtonText}>退</Text>
-            </Pressable>
-          </View>
+          {session ? (
+            <>
+              <Text style={styles.codexExportText}>已登录 · {session.user.email}</Text>
+              <View style={styles.actionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isRemoteBusy}
+                  onPress={handleSyncCity}
+                  style={({ pressed }) => [
+                    styles.secondaryButton,
+                    pressed && styles.secondaryButtonPressed,
+                    isRemoteBusy && styles.buttonDisabled,
+                  ]}
+                >
+                  <Text style={styles.secondaryButtonText}>同步</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isRemoteBusy}
+                  onPress={handleSignOut}
+                  style={({ pressed }) => [
+                    styles.iconButton,
+                    pressed && styles.secondaryButtonPressed,
+                    isRemoteBusy && styles.buttonDisabled,
+                  ]}
+                >
+                  <Text style={styles.iconButtonText}>退</Text>
+                </Pressable>
+              </View>
+            </>
+          ) : otpSent ? (
+            <>
+              <TextInput
+                autoCapitalize="none"
+                inputMode="numeric"
+                keyboardType="number-pad"
+                maxLength={6}
+                value={otpCode}
+                onChangeText={setOtpCode}
+                placeholder="6 位邮箱验证码"
+                placeholderTextColor="#8a94a6"
+                style={styles.input}
+              />
+              <View style={styles.actionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isRemoteBusy}
+                  onPress={handleVerifyLoginCode}
+                  style={({ pressed }) => [
+                    styles.secondaryButton,
+                    pressed && styles.secondaryButtonPressed,
+                    isRemoteBusy && styles.buttonDisabled,
+                  ]}
+                >
+                  <Text style={styles.secondaryButtonText}>登录</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isRemoteBusy}
+                  onPress={handleSendLoginCode}
+                  style={({ pressed }) => [
+                    styles.secondaryButton,
+                    pressed && styles.secondaryButtonPressed,
+                    isRemoteBusy && styles.buttonDisabled,
+                  ]}
+                >
+                  <Text style={styles.secondaryButtonText}>重发</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isRemoteBusy}
+                  onPress={handleResetLogin}
+                  style={({ pressed }) => [
+                    styles.iconButton,
+                    pressed && styles.secondaryButtonPressed,
+                    isRemoteBusy && styles.buttonDisabled,
+                  ]}
+                >
+                  <Text style={styles.iconButtonText}>换</Text>
+                </Pressable>
+              </View>
+            </>
+          ) : (
+            <>
+              <TextInput
+                autoCapitalize="none"
+                inputMode="email"
+                value={email}
+                onChangeText={setEmail}
+                placeholder="邮箱"
+                placeholderTextColor="#8a94a6"
+                style={styles.input}
+              />
+              <View style={styles.actionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!isSupabaseConfigured || isRemoteBusy}
+                  onPress={handleSendLoginCode}
+                  style={({ pressed }) => [
+                    styles.secondaryButton,
+                    pressed && styles.secondaryButtonPressed,
+                    (!isSupabaseConfigured || isRemoteBusy) && styles.buttonDisabled,
+                  ]}
+                >
+                  <Text style={styles.secondaryButtonText}>发送验证码</Text>
+                </Pressable>
+              </View>
+            </>
+          )}
           <View style={styles.joinRow}>
             <TextInput
               autoCapitalize="characters"

@@ -392,6 +392,17 @@ export function formatPlanDateLabel(date: string) {
 
 const toDayNumber = (date: Date) => Math.round(date.getTime() / 86400000);
 
+// Local-timezone date-only string (YYYY-MM-DD). Using Date#toISOString here would
+// convert to UTC and can land on the wrong calendar day for +8 users late at
+// night, throwing the trip countdown / "day N" off by one.
+export function getLocalDateIso(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+
+  return `${year}-${month}-${day}`;
+}
+
 // Human trip status from the city's real dates: countdown before, day-of-trip
 // during, finished after. Returns null when no usable start date is set.
 export function getTripStatus(city: CitySpace, todayIso: string): string | null {
@@ -417,6 +428,39 @@ export function getTripStatus(city: CitySpace, todayIso: string): string | null 
   }
 
   return '旅行已结束';
+}
+
+// Trip length in days from the city's real dates (inclusive). Null when the
+// start date is missing or unparseable; falls back to a single day when only a
+// start date is set.
+export function getCityTripDays(city: CitySpace): number | null {
+  const start = city.startDate ? parsePlanDate(normalizePlanDate(city.startDate)) : null;
+
+  if (!start) {
+    return null;
+  }
+
+  const end = city.endDate ? parsePlanDate(normalizePlanDate(city.endDate)) ?? start : start;
+  const days = toDayNumber(end) - toDayNumber(start) + 1;
+
+  return days > 0 ? days : 1;
+}
+
+// A short, human date-range label for AI prompts. Prefers the real start/end
+// dates, otherwise the free-text dateRange the user typed.
+export function getCityDateRangeLabel(city: CitySpace): string {
+  const start = city.startDate ? normalizePlanDate(city.startDate) : '';
+  const end = city.endDate ? normalizePlanDate(city.endDate) : '';
+
+  if (start && end) {
+    return `${start} 到 ${end}`;
+  }
+
+  if (start) {
+    return `${start} 出发`;
+  }
+
+  return city.dateRange || '未定';
 }
 
 // Add a number of days to a canonical YYYY-MM-DD date, returning the same format.

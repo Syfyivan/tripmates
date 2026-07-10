@@ -6,6 +6,8 @@ import type { UpdateStatus } from '../constants';
 import { kindLabels, appCapabilityVersion, updateSuccessSignal, expenseCategories } from '../constants';
 import { clipText, formatAmount, normalizeAmountInput } from '../lib/helpers';
 import type { CityBudgetSummary } from '../lib/helpers';
+import type { AiConfig, ProbeResult } from '../services/ai';
+import type { ParsedExpense, PackingSuggestion } from '../services/aiFeatures';
 import { getUpdateRuntimeLabel } from '../lib/updates';
 import { styles } from './styles';
 
@@ -228,6 +230,8 @@ export function ExpensePanel({
   onAdd,
   onUpdate,
   onDelete,
+  aiEnabled = false,
+  onAiParse,
 }: {
   expenses: Expense[];
   summary: CityBudgetSummary;
@@ -235,6 +239,8 @@ export function ExpensePanel({
   onAdd: (input: ExpenseInput) => void;
   onUpdate: (id: string, input: ExpenseInput) => void;
   onDelete: (id: string) => void;
+  aiEnabled?: boolean;
+  onAiParse?: (text: string) => Promise<ParsedExpense | null>;
 }) {
   const defaultPayer = members.includes('我') ? '我' : members[0] ?? '我';
   const [title, setTitle] = useState('');
@@ -243,6 +249,55 @@ export function ExpensePanel({
   const [category, setCategory] = useState(expenseCategories[0]);
   const [date, setDate] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [aiText, setAiText] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiHint, setAiHint] = useState<string | null>(null);
+
+  async function runAiParse() {
+    const text = aiText.trim();
+
+    if (!text || !onAiParse || aiBusy) {
+      return;
+    }
+
+    setAiBusy(true);
+    setAiError(null);
+    setAiHint(null);
+
+    try {
+      const parsed = await onAiParse(text);
+
+      if (!parsed || parsed.amount === null || parsed.amount <= 0) {
+        setAiError('没认出金额，换个说法或直接手动填。');
+        return;
+      }
+
+      setEditingId(null);
+      setAmount(String(parsed.amount));
+      setTitle(parsed.note.trim() || (parsed.category ?? ''));
+
+      if (parsed.payer && members.includes(parsed.payer)) {
+        setPayer(parsed.payer);
+      }
+
+      if (parsed.category && expenseCategories.includes(parsed.category)) {
+        setCategory(parsed.category);
+      }
+
+      if (parsed.date) {
+        setDate(parsed.date);
+      }
+
+      setAiText('');
+      const who = parsed.participants && parsed.participants.length > 0 ? `，参与：${parsed.participants.join('、')}` : '';
+      setAiHint(`已填好草稿${who}。核对后点「记一笔」保存。`);
+    } catch (error) {
+      setAiError(error instanceof Error ? error.message : 'AI 解析失败');
+    } finally {
+      setAiBusy(false);
+    }
+  }
 
   const parsedAmount = normalizeAmountInput(amount);
   const canSave = parsedAmount !== null && parsedAmount > 0;
@@ -352,6 +407,36 @@ export function ExpensePanel({
       )}
 
       <View style={styles.expenseForm}>
+        {aiEnabled && onAiParse ? (
+          <View style={styles.aiInlineBox}>
+            <View style={styles.aiInlineHeaderRow}>
+              <Text style={styles.aiInlineTitle}>AI 记一笔</Text>
+              {aiBusy ? <ActivityIndicator color="#2f4a75" /> : null}
+            </View>
+            <TextInput
+              value={aiText}
+              onChangeText={setAiText}
+              multiline
+              placeholder="用一句话说，比如「昨晚烤肉三个人 240 我付的」"
+              placeholderTextColor="#8a94a6"
+              style={[styles.input, styles.aiInlineInput]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={aiBusy || aiText.trim().length === 0}
+              onPress={runAiParse}
+              style={({ pressed }) => [
+                styles.aiActionButton,
+                pressed && styles.aiActionButtonPressed,
+                (aiBusy || aiText.trim().length === 0) && styles.buttonDisabled,
+              ]}
+            >
+              <Text style={styles.aiActionButtonText}>{aiBusy ? '解析中…' : '让 AI 填表'}</Text>
+            </Pressable>
+            {aiHint ? <Text style={styles.aiResultText}>{aiHint}</Text> : null}
+            {aiError ? <Text style={styles.aiErrorText}>{aiError}</Text> : null}
+          </View>
+        ) : null}
         <View style={styles.expenseInputRow}>
           <TextInput
             value={title}
@@ -618,6 +703,9 @@ export function PackingPanel({
   onAdd,
   onToggle,
   onDelete,
+  aiEnabled = false,
+  onAiGenerate,
+  onAddMany,
 }: {
   items: PackingItem[];
   progress: { done: number; total: number; percent: number };
@@ -626,7 +714,59 @@ export function PackingPanel({
   onAdd: () => void;
   onToggle: (id: string) => void;
   onDelete: (id: string) => void;
+  aiEnabled?: boolean;
+  onAiGenerate?: () => Promise<PackingSuggestion[]>;
+  onAddMany?: (labels: string[]) => void;
 }) {
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<PackingSuggestion[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+
+  function toggleSelected(label: string) {
+    setSelected((current) =>
+      current.includes(label) ? current.filter((item) => item !== label) : [...current, label],
+    );
+  }
+
+  async function runAiGenerate() {
+    if (!onAiGenerate || aiBusy) {
+      return;
+    }
+
+    setAiBusy(true);
+    setAiError(null);
+    setSuggestions(null);
+    setSelected([]);
+
+    try {
+      const result = await onAiGenerate();
+
+      if (result.length === 0) {
+        setAiError('这次没生成出清单，稍后再试一次。');
+        return;
+      }
+
+      setSuggestions(result);
+      // Pre-select every suggested item; the user unchecks what they don't need.
+      setSelected(result.flatMap((group) => group.items));
+    } catch (error) {
+      setAiError(error instanceof Error ? error.message : 'AI 生成失败');
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  function mergeSelected() {
+    if (!onAddMany || selected.length === 0) {
+      return;
+    }
+
+    onAddMany(selected);
+    setSuggestions(null);
+    setSelected([]);
+  }
+
   return (
     <View style={styles.packingPanel}>
       <View style={styles.packingHeader}>
@@ -635,6 +775,69 @@ export function PackingPanel({
           {progress.total > 0 ? `${progress.done}/${progress.total} 已收拾` : '还没有条目'}
         </Text>
       </View>
+      {aiEnabled && onAiGenerate ? (
+        <View style={styles.aiInlineBox}>
+          <View style={styles.aiInlineHeaderRow}>
+            <Text style={styles.aiInlineTitle}>AI 生成清单</Text>
+            {aiBusy ? <ActivityIndicator color="#2f4a75" /> : null}
+          </View>
+          <Text style={styles.aiHelpText}>按目的地、天数和人数生成建议，勾选后合并进下面的清单（已有的自动去重）。</Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={aiBusy}
+            onPress={runAiGenerate}
+            style={({ pressed }) => [
+              styles.aiActionButton,
+              pressed && styles.aiActionButtonPressed,
+              aiBusy && styles.buttonDisabled,
+            ]}
+          >
+            <Text style={styles.aiActionButtonText}>{aiBusy ? '生成中…' : suggestions ? '重新生成' : '生成建议清单'}</Text>
+          </Pressable>
+          {aiError ? <Text style={styles.aiErrorText}>{aiError}</Text> : null}
+          {suggestions
+            ? suggestions.map((group) => (
+                <View key={group.category} style={styles.aiSuggestGroup}>
+                  <Text style={styles.aiSuggestGroupLabel}>{group.category}</Text>
+                  <View style={styles.aiSuggestChipRow}>
+                    {group.items.map((label) => {
+                      const isActive = selected.includes(label);
+
+                      return (
+                        <Pressable
+                          key={`${group.category}-${label}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: isActive }}
+                          onPress={() => toggleSelected(label)}
+                          style={[styles.aiSuggestChip, isActive && styles.aiSuggestChipActive]}
+                        >
+                          <Text style={[styles.aiSuggestChipText, isActive && styles.aiSuggestChipTextActive]}>
+                            {isActive ? '✓ ' : ''}
+                            {label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ))
+            : null}
+          {suggestions ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={selected.length === 0}
+              onPress={mergeSelected}
+              style={({ pressed }) => [
+                styles.aiActionButton,
+                pressed && styles.aiActionButtonPressed,
+                selected.length === 0 && styles.buttonDisabled,
+              ]}
+            >
+              <Text style={styles.aiActionButtonText}>加入清单（{selected.length}）</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {progress.total > 0 ? (
         <View style={styles.packingBarTrack}>
           <View style={[styles.packingBarFill, { width: `${progress.percent}%` }]} />
@@ -743,6 +946,129 @@ export function UsageGuide() {
       <Text style={styles.guideText}>
         9. 登录后可同步当前城市，再用邀请码邀请朋友加入（账本和打包清单暂时只存在本机）。
       </Text>
+    </View>
+  );
+}
+
+export function AiSettingsPanel({
+  config,
+  available,
+  onSave,
+  onTest,
+}: {
+  config: AiConfig | null;
+  available: boolean;
+  onSave: (input: { baseUrl: string; model: string; apiKey: string }) => void;
+  onTest: (input: { baseUrl: string; model: string; apiKey: string }) => Promise<ProbeResult>;
+}) {
+  const [baseUrl, setBaseUrl] = useState(config?.baseUrl ?? '');
+  const [model, setModel] = useState(config?.model ?? 'qwen3:4b');
+  const [apiKey, setApiKey] = useState(config?.apiKey ?? '');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+  const [testOk, setTestOk] = useState(false);
+
+  const statusStyle = available ? styles.aiStatusPillOk : styles.aiStatusPillOff;
+  const canSubmit = baseUrl.trim().length > 0;
+
+  async function runTest() {
+    if (!canSubmit || testing) {
+      return;
+    }
+
+    setTesting(true);
+    setTestResult(null);
+
+    try {
+      const result = await onTest({ baseUrl, model, apiKey });
+      setTestOk(result.ok);
+      setTestResult(
+        result.ok
+          ? `连接成功 · ${result.latencyMs}ms`
+          : `连接失败：${result.error ?? '未知错误'}`,
+      );
+    } catch (error) {
+      setTestOk(false);
+      setTestResult(error instanceof Error ? error.message : '连接失败');
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <View style={styles.aiPanel}>
+      <View style={styles.aiPanelHeader}>
+        <Text style={styles.sectionLabel}>AI 助手</Text>
+        <Text style={[styles.aiStatusPill, statusStyle]}>{available ? '已连接' : '未连接'}</Text>
+      </View>
+      <Text style={styles.aiHelpText}>
+        填入本地或自建的 OpenAI 兼容端点（如 Ollama 的 http://…:11434/v1），即可在记账和打包处用 AI。留空则完全不显示 AI 入口。
+      </Text>
+      <Text style={styles.aiFieldLabel}>端点 URL</Text>
+      <TextInput
+        value={baseUrl}
+        onChangeText={setBaseUrl}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="url"
+        placeholder="https://your-host/v1"
+        placeholderTextColor="#8a94a6"
+        style={styles.input}
+      />
+      <Text style={styles.aiFieldLabel}>模型名</Text>
+      <TextInput
+        value={model}
+        onChangeText={setModel}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="qwen3:4b"
+        placeholderTextColor="#8a94a6"
+        style={styles.input}
+      />
+      <Text style={styles.aiFieldLabel}>API Key（可选）</Text>
+      <TextInput
+        value={apiKey}
+        onChangeText={setApiKey}
+        autoCapitalize="none"
+        autoCorrect={false}
+        secureTextEntry
+        placeholder="本地 Ollama 可留空"
+        placeholderTextColor="#8a94a6"
+        style={styles.input}
+      />
+      {testResult ? (
+        <Text style={testOk ? styles.aiResultText : styles.aiErrorText}>{testResult}</Text>
+      ) : null}
+      <View style={styles.editActionRow}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!canSubmit || testing}
+          onPress={runTest}
+          style={({ pressed }) => [
+            styles.cancelEditButton,
+            pressed && styles.secondaryButtonPressed,
+            (!canSubmit || testing) && styles.buttonDisabled,
+          ]}
+        >
+          {testing ? (
+            <ActivityIndicator color="#32445b" />
+          ) : (
+            <Text style={styles.secondaryButtonText}>测试连接</Text>
+          )}
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!canSubmit}
+          onPress={() => onSave({ baseUrl, model, apiKey })}
+          style={({ pressed }) => [
+            styles.saveEditButton,
+            pressed && styles.primaryButtonPressed,
+            !canSubmit && styles.buttonDisabled,
+          ]}
+        >
+          <Text style={styles.primaryButtonText}>保存</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }

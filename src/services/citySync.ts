@@ -66,7 +66,10 @@ export function subscribeToAuthChanges(onSession: (session: Session | null) => v
   return () => subscription.unsubscribe();
 }
 
-export async function sendLoginLink(email: string) {
+// Send a 6-digit email OTP. The default Supabase email template ships both a
+// magic link and {{ .Token }}; on-device we only rely on the code, which the
+// user types back into the app (magic-link redirects can't return to the app).
+export async function sendLoginCode(email: string) {
   const client = requireSupabase();
   const { error } = await client.auth.signInWithOtp({
     email,
@@ -78,6 +81,23 @@ export async function sendLoginLink(email: string) {
   if (error) {
     throw error;
   }
+}
+
+// Complete login by verifying the emailed 6-digit code. Returns the session so
+// the caller can react immediately, though the auth listener also fires.
+export async function verifyLoginCode(email: string, token: string) {
+  const client = requireSupabase();
+  const { data, error } = await client.auth.verifyOtp({
+    email,
+    token,
+    type: 'email',
+  });
+
+  if (error) {
+    throw error;
+  }
+
+  return data.session;
 }
 
 export async function signOut() {
@@ -98,19 +118,27 @@ export async function pushActiveCity(state: LocalCityState, session: Session) {
   }
 
   const now = new Date().toISOString();
-  const { error: cityError } = await client.from('cities').upsert({
-    id: activeCity.id,
-    title: activeCity.title,
-    destination: activeCity.destination,
-    date_range: activeCity.dateRange,
-    invite_code: activeCity.inviteCode,
-    member_names: activeCity.members,
-    owner_id: session.user.id,
-    updated_at: now,
-  });
 
-  if (cityError) {
-    throw cityError;
+  // The city row can only be updated by its owner under RLS. A joined (non-owner)
+  // member still needs to push entries so their Codex export has data, so a city
+  // upsert rejection must be swallowed rather than failing the whole operation.
+  try {
+    const { error: cityError } = await client.from('cities').upsert({
+      id: activeCity.id,
+      title: activeCity.title,
+      destination: activeCity.destination,
+      date_range: activeCity.dateRange,
+      invite_code: activeCity.inviteCode,
+      member_names: activeCity.members,
+      owner_id: session.user.id,
+      updated_at: now,
+    });
+
+    if (cityError) {
+      throw cityError;
+    }
+  } catch {
+    // Non-owner member: keep going and push the shared entries.
   }
 
   const entriesForCity = state.entries.filter((entry) => entry.cityId === activeCity.id);
@@ -162,7 +190,14 @@ export async function syncActiveCity(state: LocalCityState, session: Session) {
     const remote = remoteById.get(key);
 
     if (!remote) {
-      if (local.syncStatus === 'synced') {
+      // Only treat "gone from remote" as a real deletion when this entry carries
+      // a remote receipt: it was assigned a server id AND previously synced.
+      // Without that proof a transient/empty remote read (network blip, momentary
+      // RLS gap) could silently drop valid local data, so we keep it and
+      // re-upload instead of discarding it.
+      const hasRemoteReceipt = Boolean(local.remoteId) && local.syncStatus === 'synced';
+
+      if (hasRemoteReceipt) {
         // Previously on the server, now gone → another member deleted it.
         continue;
       }
@@ -487,9 +522,25 @@ async function upsertCityEntries(entries: CityEntry[], cityId: string, userId: s
 
 
 function isMissingColumnError(
-  error: { message?: string; details?: string; hint?: string },
+  error: { message?: string; details?: string; hint?: string; code?: string },
   names: string[],
 ) {
+  // Definitive signals: Postgres undefined_column (42703) and the PostgREST
+  // schema-cache miss (PGRST204). Prefer these over fuzzy text matching so a
+  // constraint/validation error that merely mentions a column name (e.g.
+  // "location") is not misread as a missing column and silently nulled out.
+  const code = error.code ?? '';
+
+  if (code === '42703' || code === 'PGRST204') {
+    return true;
+  }
+
+  // A known-but-different error code means it is definitely not a missing column.
+  if (code) {
+    return false;
+  }
+
+  // Fallback only when no code is available.
   const text = `${error.message ?? ''} ${error.details ?? ''} ${error.hint ?? ''}`.toLowerCase();
 
   return names.some((name) => text.includes(name)) || text.includes('schema cache');
