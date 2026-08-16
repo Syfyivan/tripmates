@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Updates from 'expo-updates';
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   KeyboardAvoidingView,
   Linking,
@@ -53,7 +52,6 @@ import type { UpdateStatus, CodexExportState } from './src/constants';
 import { styles } from './src/ui/styles';
 import {
   UpdatePanel,
-  DeleteConfirmModal,
   GuideGeneratorPanel,
   ItineraryGeneratorPanel,
   ItineraryCheckBanner,
@@ -106,6 +104,7 @@ import {
   getCityDateRangeLabel,
   buildCityMarkdown,
 } from './src/lib/helpers';
+import { confirmDelete } from './src/lib/confirmDelete';
 import { isOtaUpdateRuntimeAvailable, getInitialUpdateMessage } from './src/lib/updates';
 import { ErrorBoundary } from './src/ui/ErrorBoundary';
 
@@ -137,7 +136,6 @@ function App() {
   const [searchText, setSearchText] = useState('');
   const [filterTag, setFilterTag] = useState<string | null>(null);
   const [itineraryChecksDismissed, setItineraryChecksDismissed] = useState(false);
-  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<CityEntry | null>(null);
   const [codexExport, setCodexExport] = useState<CodexExportState | null>(null);
   const [cityName, setCityName] = useState('');
   const [cityFocus, setCityFocus] = useState('');
@@ -715,21 +713,23 @@ function App() {
   }, []);
 
   const deletePackingItem = useCallback((itemId: string) => {
-    setCityState((current) => {
-      const target = current.packing.find((item) => item.id === itemId);
+    confirmDelete('删除打包项？', '确定删除这个打包项吗？删除后不能恢复。', () => {
+      setCityState((current) => {
+        const target = current.packing.find((item) => item.id === itemId);
 
-      return {
-        ...current,
-        packing: current.packing.filter((item) => item.id !== itemId),
-        deletions: target
-          ? pushDeletion(current.deletions, {
-              id: target.id,
-              scope: 'packing' as const,
-              cityId: target.cityId,
-              deletedAt: new Date().toISOString(),
-            })
-          : current.deletions,
-      };
+        return {
+          ...current,
+          packing: current.packing.filter((item) => item.id !== itemId),
+          deletions: target
+            ? pushDeletion(current.deletions, {
+                id: target.id,
+                scope: 'packing' as const,
+                cityId: target.cityId,
+                deletedAt: new Date().toISOString(),
+              })
+            : current.deletions,
+        };
+      });
     });
   }, []);
 
@@ -952,7 +952,14 @@ function App() {
     setStorageMessage('已把 AI 建议加入当天行程');
   }
 
-  type ExpenseInput = { title: string; amount: number; payer: string; category: string; date: string };
+  type ExpenseInput = {
+    title: string;
+    amount: number;
+    payer: string;
+    participants: string[];
+    category: string;
+    date: string;
+  };
 
   function addExpense(input: ExpenseInput) {
     const now = new Date().toISOString();
@@ -963,6 +970,7 @@ function App() {
       title: input.title,
       amount: input.amount,
       payer: input.payer,
+      participants: input.participants,
       category: input.category,
       date: normalizePlanDate(input.date) || undefined,
       author: selfDisplayName,
@@ -986,6 +994,7 @@ function App() {
               title: input.title,
               amount: input.amount,
               payer: input.payer,
+              participants: input.participants,
               category: input.category,
               date: normalizePlanDate(input.date) || undefined,
               updatedAt: now,
@@ -997,24 +1006,26 @@ function App() {
   }
 
   const deleteExpense = useCallback((expenseId: string) => {
-    setCityState((current) => {
-      const target = current.expenses.find((expense) => expense.id === expenseId);
+    confirmDelete('删除账目？', '确定删除这笔账吗？金额和均摊结果会立即更新，删除后不能恢复。', () => {
+      setCityState((current) => {
+        const target = current.expenses.find((expense) => expense.id === expenseId);
 
-      return {
-        ...current,
-        expenses: current.expenses.filter((expense) => expense.id !== expenseId),
-        // Record a tombstone so the deletion propagates to the cloud on the next
-        // sync instead of the row resurrecting from a remote pull. Bounded FIFO
-        // per city so permanent local mode can't grow the list without limit.
-        deletions: target
-          ? pushDeletion(current.deletions, {
-              id: target.id,
-              scope: 'expense' as const,
-              cityId: target.cityId,
-              deletedAt: new Date().toISOString(),
-            })
-          : current.deletions,
-      };
+        return {
+          ...current,
+          expenses: current.expenses.filter((expense) => expense.id !== expenseId),
+          // Record a tombstone so the deletion propagates to the cloud on the next
+          // sync instead of the row resurrecting from a remote pull. Bounded FIFO
+          // per city so permanent local mode can't grow the list without limit.
+          deletions: target
+            ? pushDeletion(current.deletions, {
+                id: target.id,
+                scope: 'expense' as const,
+                cityId: target.cityId,
+                deletedAt: new Date().toISOString(),
+              })
+            : current.deletions,
+        };
+      });
     });
   }, []);
 
@@ -1171,7 +1182,7 @@ function App() {
       title: draft.title,
       note: draft.note,
       date: draft.date,
-      tag: '交通',
+      tag: draft.tag,
       author: selfDisplayName,
       meta: `由 ${guideEntries.length} 条攻略生成`,
       createdAt: now,
@@ -1200,23 +1211,19 @@ function App() {
       return;
     }
 
-    setPendingDeleteEntry(entry);
-  }, []);
+    const syncScope =
+      entry.remoteId && entry.syncStatus === 'synced'
+        ? '确认后会先尝试删除共享空间里的记录。'
+        : '确认后会从当前城市里删除。';
 
-  function cancelPendingDelete() {
-    setPendingDeleteEntry(null);
-  }
-
-  function confirmPendingDelete() {
-    const entry = pendingDeleteEntry;
-
-    if (!entry) {
-      return;
-    }
-
-    setPendingDeleteEntry(null);
-    void handleDeleteEntry(entry);
-  }
+    confirmDelete(
+      `删除${kindLabels[entry.kind]}？`,
+      `确定删除「${entry.title}」吗？删除后不能恢复。${syncScope}`,
+      () => {
+        void handleDeleteEntry(entry);
+      },
+    );
+  }, [session]);
 
   function handleDeleteCity(city: CitySpace) {
     if (cityState.cities.length <= 1) {
@@ -1224,35 +1231,28 @@ function App() {
       return;
     }
 
-    Alert.alert(
+    confirmDelete(
       `删除城市「${city.title}」？`,
       '会从本机移除这个城市及它的全部灵感、攻略、行程和回忆。已同步到共享空间的内容不受影响。',
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '删除',
-          style: 'destructive',
-          onPress: () => {
-            setCityState((current) => {
-              const remaining = current.cities.filter((item) => item.id !== city.id);
-              const nextCities = remaining.length ? remaining : defaultLocalState.cities;
-              const nextActiveId =
-                current.activeCityId === city.id ? nextCities[0].id : current.activeCityId;
+      () => {
+        setCityState((current) => {
+          const remaining = current.cities.filter((item) => item.id !== city.id);
+          const nextCities = remaining.length ? remaining : defaultLocalState.cities;
+          const nextActiveId =
+            current.activeCityId === city.id ? nextCities[0].id : current.activeCityId;
 
-              return {
-                ...current,
-                activeCityId: nextActiveId,
-                cities: nextCities,
-                entries: current.entries.filter((entry) => entry.cityId !== city.id),
-              };
-            });
-            resetDraft();
-            setCodexExport(null);
-            setScreen('home');
-            setStorageMessage(`已删除城市「${city.title}」`);
-          },
-        },
-      ],
+          return {
+            ...current,
+            activeCityId: nextActiveId,
+            cities: nextCities,
+            entries: current.entries.filter((entry) => entry.cityId !== city.id),
+          };
+        });
+        resetDraft();
+        setCodexExport(null);
+        setScreen('home');
+        setStorageMessage(`已删除城市「${city.title}」`);
+      },
     );
   }
 
@@ -1878,11 +1878,6 @@ function App() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <DeleteConfirmModal
-        entry={pendingDeleteEntry}
-        onCancel={cancelPendingDelete}
-        onConfirm={confirmPendingDelete}
-      />
       <KeyboardAvoidingView
         style={styles.keyboardAvoider}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -1991,6 +1986,7 @@ function App() {
         {detailSection === 'expense' ? (
           <View style={styles.detailModule}>
             <ExpensePanel
+              key={`${activeCity.id}:${activeCity.members.join('|')}`}
               expenses={expensesForCity}
               summary={budgetSummary}
               members={activeCity.members}

@@ -130,6 +130,12 @@ function normalizeExpense(raw: unknown): Expense | null {
     title: asString(raw.title, '花费'),
     amount,
     payer: asString(raw.payer, '我'),
+    participants: Array.isArray(raw.participants)
+      ? raw.participants.filter(
+          (participant): participant is string =>
+            typeof participant === 'string' && participant.trim().length > 0,
+        )
+      : undefined,
     category: asString(raw.category, '其他'),
     note: typeof raw.note === 'string' && raw.note.length > 0 ? raw.note : undefined,
     date: typeof raw.date === 'string' && raw.date.length > 0 ? raw.date : undefined,

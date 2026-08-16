@@ -93,6 +93,14 @@ class MissingRelationError extends Error {}
 const toCents = (amount: number) => Math.round(amount * 100);
 const fromCents = (cents: number) => cents / 100;
 
+function stringArray(value: unknown) {
+  return Array.isArray(value)
+    ? value.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0,
+      )
+    : [];
+}
+
 function mapRemoteExpense(row: RemoteExpenseRow): Expense {
   return {
     id: row.id,
@@ -100,6 +108,7 @@ function mapRemoteExpense(row: RemoteExpenseRow): Expense {
     title: row.title,
     amount: fromCents(row.amount_cents),
     payer: row.payer,
+    participants: stringArray(row.participants),
     category: row.category,
     note: row.note ?? undefined,
     date: row.expense_date ?? undefined,
@@ -119,7 +128,7 @@ function expensePayload(expense: Expense, userId: string) {
     note: expense.note ?? null,
     category: expense.category,
     payer: expense.payer,
-    participants: [] as string[],
+    participants: expense.participants ?? [],
     expense_date: expense.date ?? null,
     author_name: expense.author,
     created_by: userId,

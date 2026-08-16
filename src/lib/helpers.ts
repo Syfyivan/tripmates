@@ -1,5 +1,6 @@
 import { EntryKind, CityEntry, CitySpace, Deletion, Expense, PackingItem } from '../types';
 import { tabs, kindLabels } from '../constants';
+import { normalizeParticipants } from './expenseParticipants';
 
 // Cap the number of pending deletion tombstones kept per city. In permanent
 // local mode (DB not upgraded) deletions never resolve via sync, so without a
@@ -287,7 +288,129 @@ export function buildGuideDraftFromIdeas(city: CitySpace, ideas: CityEntry[]) {
   return lines.join('\n');
 }
 
-export type PlanDayDraft = { title: string; note: string; date?: string };
+export type PlanDayDraft = { title: string; note: string; tag: string; date?: string };
+
+type GuideDaySection = {
+  title: string;
+  content: string;
+  guide: CityEntry;
+};
+
+const GUIDE_DAY_HEADING = /^(?:(?:day|d)\s*(\d{1,2})|第\s*(\d{1,2})\s*天)\s*(?:[:：、.\-—])?\s*(.*)$/gim;
+
+function parseGuideDaySections(guide: CityEntry): GuideDaySection[] {
+  const candidates = [guide.note, guide.aiSummary ?? ''].filter((value) => value.trim());
+  const text =
+    candidates.find((value) => {
+      GUIDE_DAY_HEADING.lastIndex = 0;
+      return GUIDE_DAY_HEADING.test(value);
+    }) ||
+    guide.aiSummary ||
+    guide.note;
+  GUIDE_DAY_HEADING.lastIndex = 0;
+  const matches = Array.from(text.matchAll(GUIDE_DAY_HEADING));
+
+  if (matches.length === 0) {
+    return [];
+  }
+
+  const preface = text.slice(0, matches[0].index).trim();
+
+  return matches.map((match, index) => {
+    const nextMatch = matches[index + 1];
+    const headingTitle = match[3].trim();
+    const body = text
+      .slice((match.index ?? 0) + match[0].length, nextMatch?.index ?? text.length)
+      .trim();
+    const content = [index === 0 ? preface : '', headingTitle, body].filter(Boolean).join('\n');
+    const firstContentLine = content.split('\n').find((line) => line.trim()) ?? guide.title;
+
+    return {
+      title: headingTitle || firstContentLine,
+      content,
+      guide,
+    };
+  });
+}
+
+function getGuideText(guide: CityEntry) {
+  return (guide.aiSummary || guide.note || guide.title).trim();
+}
+
+function splitGuideContent(guide: CityEntry) {
+  return getGuideText(guide)
+    .replace(/([。！？；;，,])/g, '$1\n')
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((content) => ({ content, guide }));
+}
+
+function getPlanRangeDayCount(city: CitySpace, startDate: string) {
+  const endDate = city.endDate ? normalizePlanDate(city.endDate) : '';
+  const start = parsePlanDate(startDate);
+  const end = parsePlanDate(endDate);
+
+  if (!start || !end) {
+    return null;
+  }
+
+  const days = toDayNumber(end) - toDayNumber(start) + 1;
+
+  return days > 0 ? days : null;
+}
+
+function spreadGuidesAcrossRange(
+  city: CitySpace,
+  guides: CityEntry[],
+  dayCount: number,
+): GuideDaySection[] {
+  const units = guides.flatMap(splitGuideContent);
+  const fallbackGuide = guides[0];
+  const buckets = Array.from({ length: dayCount }, () => [] as typeof units);
+
+  for (let index = 0; index < units.length; index += 1) {
+    const bucketIndex = Math.min(dayCount - 1, Math.floor((index * dayCount) / units.length));
+    buckets[bucketIndex].push(units[index]);
+  }
+
+  return buckets.map((bucket, index) => {
+    const guide = bucket[0]?.guide ?? guides[index % guides.length] ?? fallbackGuide;
+    const content = bucket.map((unit) => unit.content).join('\n');
+
+    return {
+      title: content.split('\n')[0] || guide?.title || `${city.title}第 ${index + 1} 天`,
+      content: content || `继续核对「${guide?.title ?? city.title}」里的路线和预约信息。`,
+      guide,
+    };
+  });
+}
+
+export function inferPlanTag(text: string) {
+  const normalized = text.toLowerCase();
+
+  if (/酒店|住宿|民宿|入住|退房/.test(normalized)) {
+    return '住宿';
+  }
+
+  if (/机场|航班|返程|到达|车站|高铁|地铁|自驾|打车|交通|接驳/.test(normalized)) {
+    return '交通';
+  }
+
+  if (/早餐|午餐|晚餐|小吃|美食|餐厅|夜市|咖啡|吃|饭|料理/.test(normalized)) {
+    return '吃喝';
+  }
+
+  if (/预算|花费|价格|费用/.test(normalized)) {
+    return '预算';
+  }
+
+  if (/日出|日落|高光/.test(normalized)) {
+    return '高光';
+  }
+
+  return '景点';
+}
 
 // Turn the city's guides into one itinerary entry per day. When a start date is
 // given, days are dated sequentially so they drop straight onto the timeline;
@@ -300,31 +423,40 @@ export function buildPlanDayDrafts(
   const selectedGuides = [...guides]
     .sort((first, second) => Date.parse(first.createdAt) - Date.parse(second.createdAt))
     .slice(0, 7);
-  const dayCount = Math.min(7, Math.max(1, selectedGuides.length));
   const normalizedStart = startDate ? normalizePlanDate(startDate) : '';
-  const drafts: PlanDayDraft[] = [];
+  const parsedSections = selectedGuides.flatMap((guide) => {
+    const sections = parseGuideDaySections(guide);
 
-  for (let index = 0; index < dayCount; index += 1) {
-    const guide = selectedGuides[index];
-    const backupGuide = selectedGuides[(index + 1) % selectedGuides.length] ?? guide;
+    return sections.length > 0
+      ? sections
+      : [{ title: guide.title, content: getGuideText(guide), guide }];
+  });
+  const hasDayHeadings = selectedGuides.some((guide) => parseGuideDaySections(guide).length > 0);
+  const rangeDayCount = normalizedStart
+    ? getPlanRangeDayCount(city, normalizedStart)
+    : null;
+  const sections =
+    !hasDayHeadings && rangeDayCount
+      ? spreadGuidesAcrossRange(city, selectedGuides, rangeDayCount)
+      : parsedSections;
+
+  return sections.map((section, index) => {
+    const guide = section.guide;
     const sourceLabel = guide?.sourceUrl ? `来源：${getLinkSourceName(guide.sourceUrl)}` : '来源：手写攻略';
-    const guideSummary = guide?.aiSummary || guide?.note || '';
-    const focus = clipText(guide?.title ?? city.title, 18);
+    const focus = clipText(section.title || guide?.title || city.title, 18);
+    const planText = `${focus}\n${section.content}`;
 
-    drafts.push({
+    return {
       title: `Day ${index + 1}：${focus}`,
       note: [
         `依据：${sourceLabel}`,
-        `上午：按「${focus}」里的核心地点安排，先核对开放时间和预约。`,
-        `下午：继续处理 ${clipText(guideSummary, 46)}，并把交通耗时留足。`,
-        `晚上：围绕 ${clipText(backupGuide?.title ?? focus, 18)} 附近吃饭、散步或休息。`,
+        section.content,
         '待确认：实际地址、营业时间、门票/预约、跨城交通、住宿位置。',
       ].join('\n'),
+      tag: inferPlanTag(planText),
       date: normalizedStart ? addDays(normalizedStart, index) : undefined,
-    });
-  }
-
-  return drafts;
+    };
+  });
 }
 
 export function summarizeIdeaForGuide(entry: CityEntry) {
@@ -870,6 +1002,7 @@ export function sortExpenses(expenses: Expense[]) {
 export function summarizeCityBudget(expenses: Expense[], members: string[]): CityBudgetSummary {
   const categoryTotals = new Map<string, number>();
   const paidByName = new Map<string, number>();
+  const participantNames = new Set<string>();
   let totalCents = 0;
 
   for (const expense of expenses) {
@@ -878,24 +1011,37 @@ export function summarizeCityBudget(expenses: Expense[], members: string[]): Cit
     categoryTotals.set(expense.category, (categoryTotals.get(expense.category) ?? 0) + cents);
     const payer = expense.payer || '我';
     paidByName.set(payer, (paidByName.get(payer) ?? 0) + cents);
+    const selected = normalizeParticipants(expense.participants, members);
+
+    for (const participant of selected.length > 0 ? selected : [payer]) {
+      participantNames.add(participant);
+    }
   }
 
   const byCategory = Array.from(categoryTotals.entries())
     .map(([category, cents]) => ({ category, amount: fromCents(cents) }))
     .sort((first, second) => second.amount - first.amount);
 
-  // Split across everyone in the group plus anyone who paid but isn't listed.
-  const names = Array.from(new Set([...members, ...paidByName.keys()]));
+  const names = Array.from(new Set([...members, ...paidByName.keys(), ...participantNames]));
   const peopleCount = names.length;
+  const shareByName = new Map(names.map((name) => [name, 0]));
 
-  // Stable order for the indivisible-remainder cents: most-paid first, then by
-  // name. Keeps the split deterministic across devices and reruns.
-  const orderedNames = [...names].sort((first, second) => {
-    const paidFirst = paidByName.get(first) ?? 0;
-    const paidSecond = paidByName.get(second) ?? 0;
-    return paidSecond - paidFirst || first.localeCompare(second);
-  });
-  const shareByName = splitSharesCents(totalCents, orderedNames);
+  // Split every row independently, so a dinner for two does not charge other
+  // trip members. Legacy rows with no participants still mean "all members".
+  for (const expense of expenses) {
+    const payer = expense.payer || '我';
+    const selected = normalizeParticipants(expense.participants, members);
+    const orderedNames = (selected.length > 0 ? selected : [payer]).sort((first, second) => {
+      const paidFirst = paidByName.get(first) ?? 0;
+      const paidSecond = paidByName.get(second) ?? 0;
+      return paidSecond - paidFirst || first.localeCompare(second);
+    });
+    const shares = splitSharesCents(toCents(expense.amount), orderedNames);
+
+    for (const [name, cents] of shares) {
+      shareByName.set(name, (shareByName.get(name) ?? 0) + cents);
+    }
+  }
 
   const people: BudgetPerson[] = [];
   const centBalances: CentBalance[] = [];
@@ -913,10 +1059,23 @@ export function summarizeCityBudget(expenses: Expense[], members: string[]): Cit
   }
   people.sort((first, second) => second.paid - first.paid);
 
+  const allMembers = normalizeParticipants([], members);
+  const allMemberSet = new Set(allMembers);
+  const everyExpenseIncludesAllMembers = expenses.every((expense) => {
+    const selected = normalizeParticipants(expense.participants, members);
+    return (
+      selected.length === allMembers.length &&
+      selected.every((participant) => allMemberSet.has(participant))
+    );
+  });
+
   return {
     total: fromCents(totalCents),
     count: expenses.length,
-    perPerson: peopleCount > 0 ? fromCents(totalCents) / peopleCount : null,
+    perPerson:
+      peopleCount > 0 && everyExpenseIncludesAllMembers
+        ? fromCents(totalCents) / peopleCount
+        : null,
     byCategory,
     people,
     transfers: expenses.length > 0 ? settleBalancesCents(centBalances) : [],
@@ -1078,4 +1237,3 @@ export function sortPackingItems(items: PackingItem[]) {
     return Date.parse(second.createdAt) - Date.parse(first.createdAt);
   });
 }
-

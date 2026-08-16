@@ -34,6 +34,8 @@ export type Expense = {
   title: string;
   amount: number;
   payer: string;
+  // Empty / absent on legacy rows means every current trip member.
+  participants?: string[];
   category: string;
   note?: string;
   date?: string;

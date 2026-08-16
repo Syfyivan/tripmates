@@ -1,12 +1,13 @@
 import { memo, useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { CityEntry, CitySpace, Expense, PackingItem } from '../types';
 import type { UpdateStatus } from '../constants';
 import { kindLabels, syncLabels, updateSuccessSignal, expenseCategories } from '../constants';
 import { buildMapUrl, clipText, formatAmount, formatPlanDateLabel, getLinkSourceName, normalizeAmountInput } from '../lib/helpers';
 import type { CityBudgetSummary, ItineraryIssue } from '../lib/helpers';
+import { formatParticipantSummary, normalizeParticipants } from '../lib/expenseParticipants';
 import { packingTemplates, mergePackingTemplates } from '../data/packingTemplates';
 import type { AiConfig, ProbeResult } from '../services/ai';
 import type { ParsedExpense, PackingSuggestion, DayActivitySuggestion } from '../services/aiFeatures';
@@ -127,63 +128,6 @@ export function Collapsible({
         <View style={[styles.collapsibleBody, inline && styles.collapsibleBodyInline]}>{children}</View>
       ) : null}
     </View>
-  );
-}
-
-export function DeleteConfirmModal({
-  entry,
-  onCancel,
-  onConfirm,
-}: {
-  entry: CityEntry | null;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const kindLabel = entry ? kindLabels[entry.kind] : '记录';
-  const syncScope =
-    entry?.remoteId && entry.syncStatus === 'synced'
-      ? '这条记录已同步，确认后会先尝试删除共享空间里的记录。'
-      : '确认后会从当前城市里删除。';
-
-  return (
-    <Modal
-      animationType="fade"
-      onRequestClose={onCancel}
-      transparent
-      visible={Boolean(entry)}
-    >
-      <View style={styles.modalBackdrop}>
-        <View style={styles.confirmDialog}>
-          <Text style={styles.confirmTitle}>删除{kindLabel}？</Text>
-          <Text style={styles.confirmText}>
-            确定删除「{entry ? clipText(entry.title, 22) : ''}」吗？删除后不能在 app 内恢复。
-          </Text>
-          <Text style={styles.confirmHint}>{syncScope}</Text>
-          <View style={styles.confirmActions}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={onCancel}
-              style={({ pressed }) => [
-                styles.cancelDeleteButton,
-                pressed && styles.secondaryButtonPressed,
-              ]}
-            >
-              <Text style={styles.cancelDeleteText}>取消</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={onConfirm}
-              style={({ pressed }) => [
-                styles.confirmDeleteButton,
-                pressed && styles.confirmDeleteButtonPressed,
-              ]}
-            >
-              <Text style={styles.confirmDeleteText}>删除</Text>
-            </Pressable>
-          </View>
-        </View>
-      </View>
-    </Modal>
   );
 }
 
@@ -642,6 +586,7 @@ type ExpenseInput = {
   title: string;
   amount: number;
   payer: string;
+  participants: string[];
   category: string;
   date: string;
 };
@@ -650,11 +595,13 @@ type ExpenseInput = {
 // editing highlight toggled) re-renders when the panel updates.
 const ExpenseRow = memo(function ExpenseRow({
   expense,
+  members,
   isEditing,
   onEdit,
   onDelete,
 }: {
   expense: Expense;
+  members: string[];
   isEditing: boolean;
   onEdit: (expense: Expense) => void;
   onDelete: (id: string) => void;
@@ -666,7 +613,9 @@ const ExpenseRow = memo(function ExpenseRow({
           {expense.title}
         </Text>
         <Text style={styles.expenseItemMeta}>
-          {expense.category} · {expense.payer} 付{expense.date ? ` · ${expense.date}` : ''}
+          {expense.category} · {expense.payer} 付 ·{' '}
+          {formatParticipantSummary(expense.participants, members)}
+          {expense.date ? ` · ${expense.date}` : ''}
         </Text>
       </View>
       <Text style={styles.expenseItemAmount}>{formatAmount(expense.amount)}</Text>
@@ -722,6 +671,7 @@ export function ExpensePanel({
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [payer, setPayer] = useState(defaultPayer);
+  const [participants, setParticipants] = useState(() => normalizeParticipants([], members));
   const [category, setCategory] = useState(expenseCategories[0]);
   const [date, setDate] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -758,6 +708,13 @@ export function ExpensePanel({
         setPayer(parsed.payer);
       }
 
+      setParticipants(
+        normalizeParticipants(
+          parsed.participants?.filter((participant) => members.includes(participant)),
+          members,
+        ),
+      );
+
       if (parsed.category && expenseCategories.includes(parsed.category)) {
         setCategory(parsed.category);
       }
@@ -783,6 +740,7 @@ export function ExpensePanel({
     setTitle('');
     setAmount('');
     setPayer(defaultPayer);
+    setParticipants(normalizeParticipants([], members));
     setCategory(expenseCategories[0]);
     setDate('');
     setEditingId(null);
@@ -794,19 +752,33 @@ export function ExpensePanel({
     setTitle(expense.title);
     setAmount(String(expense.amount));
     setPayer(expense.payer);
+    setParticipants(normalizeParticipants(expense.participants, members));
     setCategory(expense.category);
     setDate(expense.date ?? '');
-  }, []);
+  }, [members]);
+
+  function toggleParticipant(member: string) {
+    setParticipants((current) =>
+      current.includes(member)
+        ? current.length > 1
+          ? current.filter((participant) => participant !== member)
+          : current
+        : [...current, member],
+    );
+  }
 
   function submit() {
     if (parsedAmount === null || parsedAmount <= 0) {
       return;
     }
 
+    const nextPayer = payer.trim() || members[0] || '我';
+    const selectedParticipants = normalizeParticipants(participants, members);
     const input: ExpenseInput = {
       title: title.trim() || category,
       amount: parsedAmount,
-      payer: payer.trim() || members[0] || '我',
+      payer: nextPayer,
+      participants: selectedParticipants.length > 0 ? selectedParticipants : [nextPayer],
       category,
       date: date.trim(),
     };
@@ -1011,6 +983,25 @@ export function ExpensePanel({
             );
           })}
         </View>
+        <Text style={styles.expenseFieldLabel}>参与人（默认全员 AA）</Text>
+        <View style={styles.tagRow}>
+          {members.map((member) => {
+            const isActive = participants.includes(member);
+
+            return (
+              <Pressable
+                key={member}
+                accessibilityRole="button"
+                accessibilityLabel={`参与人 ${member}`}
+                accessibilityState={{ selected: isActive }}
+                onPress={() => toggleParticipant(member)}
+                style={[styles.tagChip, isActive && styles.tagChipActive]}
+              >
+                <Text style={[styles.tagText, isActive && styles.tagTextActive]}>{member}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
         <Text style={styles.expenseFieldLabel}>分类</Text>
         <View style={styles.tagRow}>
           {expenseCategories.map((item) => {
@@ -1081,6 +1072,7 @@ export function ExpensePanel({
         <ExpenseRow
           key={expense.id}
           expense={expense}
+          members={members}
           isEditing={editingId === expense.id}
           onEdit={startEdit}
           onDelete={onDelete}
